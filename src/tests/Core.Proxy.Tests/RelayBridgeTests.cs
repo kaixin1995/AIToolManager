@@ -528,7 +528,7 @@ public class RelayBridgeTests
             new ClientTargetDiscovery(ClientDetectionStatus.NotFound, null, Array.Empty<string>(), ""),
             new ClientTargetDiscovery(ClientDetectionStatus.NotFound, null, Array.Empty<string>(), ""));
 
-        var composed = ProxyRuleComposer.Compose(cfg, emptyDiscovery, @"C:\Tools\AntigravityManager.exe");
+        var composed = ProxyRuleComposer.Compose(cfg, emptyDiscovery, @"C:\Tools\AIToolManager.exe");
 
         Assert.Contains(composed.Handle, r => r.Pattern == ProxyRuleComposer.DesktopFallbackExePattern);
 
@@ -536,9 +536,9 @@ public class RelayBridgeTests
         Assert.Matches(rx, @"D:\Soft\CustomDir\Antigravity.exe");
         Assert.Matches(rx, @"E:\Apps\AG\AntigravityDesktop.exe");
         Assert.Matches(rx, @"E:\Apps\AG\Antigravity-IDE.exe");
-        Assert.DoesNotMatch(rx, @"D:\Tools\AntigravityManager.exe");
+        Assert.DoesNotMatch(rx, @"D:\Tools\AIToolManager.exe");
         Assert.DoesNotMatch(rx, @"C:\Windows\System32\notepad.exe");
-        Assert.DoesNotMatch(rx, @"D:\Code\AntigravityTool\readme.txt");
+        Assert.DoesNotMatch(rx, @"D:\Code\AIToolManager\readme.txt");
     }
 
     [Fact]

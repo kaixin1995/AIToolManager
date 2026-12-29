@@ -89,6 +89,20 @@ public sealed record DashboardAnalyticsResult(
     IReadOnlyList<RequestEventRow> Requests,
     IReadOnlyList<ErrorEventRow> Errors);
 
+/// <summary>导出的本机 Antigravity 单次请求样本（供同步回传 AI-Tool 统计看板）。</summary>
+public sealed record ExportedAntigravityRequestSample(
+    string EventKey,
+    string ConversationId,
+    string Model,
+    string Status,
+    string ErrorMessage,
+    int InputTokens,
+    int CachedTokens,
+    int OutputTokens,
+    int FirstTokenLatencyMs,
+    int TotalDurationMs,
+    DateTimeOffset RequestedAtUtc);
+
 /// <summary>一个会话的用量与参考费用（"参考费用"页的一行）。</summary>
 public sealed record SessionUsageRow(
     string ConversationId,
@@ -171,7 +185,7 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             string email = updatedAtMs is { } tsForEmail && tsForEmail > 0 ? _quota.EmailAt(tsForEmail) : "";
             if (normalizedAccount.Length > 0 && !string.Equals(email, normalizedAccount, StringComparison.OrdinalIgnoreCase)) continue;
 
-            JsonObject parsed = _sessions.Parse(id, includeSessions: false, strict: true, execution: null, _options.AntigravityDataDirectory);
+            JsonObject parsed = _sessions.Parse(id, includeSessions: false, strict: true, execution: null, _options.AntigravityDataDirectory, compact: true);
             JsonObject? telemetry = parsed["telemetry"] as JsonObject;
             rows.Add(new SessionUsageRow(
                 ConversationId: id,
@@ -399,6 +413,52 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             Now);
     }, ct);
 
+    /// <summary>导出不早于 minTimestampUtc 的本机 Antigravity 模型请求记录（复用 30s 缓存，供安全回传 AI-Tool）。</summary>
+    public IReadOnlyList<ExportedAntigravityRequestSample> ExportRequestSamplesSince(DateTimeOffset minTimestampUtc, bool force = false)
+    {
+        JsonObject data = _dashboard.Build(_options.AntigravityDataDirectory, force);
+        if (data["requests"] is not JsonArray arr || arr.Count == 0)
+            return Array.Empty<ExportedAntigravityRequestSample>();
+
+        double minMs = minTimestampUtc.ToUnixTimeMilliseconds();
+        var list = new List<ExportedAntigravityRequestSample>();
+        foreach (var req in arr.OfType<JsonObject>())
+        {
+            double ts = Js.Finite(req["timestampMs"]) ?? 0;
+            if (ts <= 0 || ts < minMs || ts >= 253402300799999) continue;
+
+            string id = (Js.Text(req["id"]) ?? "").Trim();
+            if (string.IsNullOrEmpty(id)) continue;
+
+            int inp = Math.Max(0, (int)Math.Round(Js.Number(req["inputTokens"])));
+            int cached = Math.Max(0, (int)Math.Round(Js.Number(req["cacheReadTokens"])));
+            int outp = Math.Max(0, (int)Math.Round(Js.Number(req["outputTokens"])));
+            string err = (Js.Text(req["error"]) ?? "").Trim();
+            if (inp + cached + outp <= 0 && string.IsNullOrEmpty(err)) continue;
+
+            string model = (Js.Text(req["model"]) ?? "antigravity").Trim();
+            if (string.IsNullOrEmpty(model)) model = "antigravity";
+
+            string status = !string.IsNullOrEmpty(err) ? "fail" : "success";
+            int ttft = Math.Max(0, (int)Math.Round(Js.Finite(req["ttftMs"]) ?? 0));
+            int dur = Math.Max(0, (int)Math.Round(Js.Finite(req["durationMs"]) ?? 0));
+
+            list.Add(new ExportedAntigravityRequestSample(
+                EventKey: $"agy:{id}",
+                ConversationId: (Js.Text(req["conversationId"]) ?? "").Trim(),
+                Model: model,
+                Status: status,
+                ErrorMessage: err,
+                InputTokens: inp,
+                CachedTokens: cached,
+                OutputTokens: outp,
+                FirstTokenLatencyMs: ttft,
+                TotalDurationMs: dur,
+                RequestedAtUtc: DateTimeOffset.FromUnixTimeMilliseconds((long)Math.Truncate(ts))));
+        }
+        return list;
+    }
+
     /// <summary>手动检查上游是否发布了新版本（供本软件的增强页使用）；网络失败时抛异常。</summary>
     public Task<JsonObject> CheckUpstreamAsync(CancellationToken ct = default) => _updates.CheckAsync(EffectiveScriptVersion, ct);
 
@@ -424,13 +484,13 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             case "update.check": return _updates.RecordResult(await _updates.CheckAsync(EffectiveScriptVersion, ct).ConfigureAwait(false), EffectiveScriptVersion, Text(request, "clientVersion"));
             case "update.autoCheck": return await _updates.AutoCheckAsync(EffectiveScriptVersion, Text(request, "clientVersion"), Flag(request, "force"), _options.Settings.Get().AutoCheckUpdates, ct).ConfigureAwait(false);
             case "update.dismiss": return _updates.Dismiss(Text(request, "version"), EffectiveScriptVersion);
-            case "update.install": throw new InvalidOperationException("增强脚本内嵌在本软件里，请更新 Antigravity Account Manager，无法在 Antigravity 内自动安装");
+            case "update.install": throw new InvalidOperationException("增强脚本内嵌在本软件里，请更新 AIToolManager，无法在 Antigravity 内自动安装");
             case "update.status": return new JsonObject { ["status"] = "idle" };
             case "pricing.refresh": return await _pricing.RefreshAsync(ct).ConfigureAwait(false);
             case "quota.observe": return ObserveQuota(request);
             case "proxy.status": return ProxyStatus(_options.Settings.Get());
             case "proxy.test": return await ProxyTestAsync(request, ct).ConfigureAwait(false);
-            case "proxy.relaunch": throw new InvalidOperationException("Antigravity 的进程代理请在 Antigravity Account Manager 的「进程代理」页管理");
+            case "proxy.relaunch": throw new InvalidOperationException("Antigravity 的进程代理请在 AIToolManager 的「进程代理」页管理");
             case "file.open": return await RequireFileMenu(() => LocalFiles.OpenAsync(Text(request, "uri"), "open", ct)).ConfigureAwait(false);
             case "file.reveal": return await RequireFileMenu(() => LocalFiles.OpenAsync(Text(request, "uri"), "reveal", ct)).ConfigureAwait(false);
             case "file.copy": return await RequireFileMenu(() => LocalFiles.CopyAsync(Text(request, "uri"), ct)).ConfigureAwait(false);
@@ -445,7 +505,7 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             default:
                 // 脚本自带一套"备份/恢复凭据再重启客户端"的切号；本软件有自己的切号，脚本这套一律不接
                 if (method.StartsWith("accounts.", StringComparison.Ordinal))
-                    throw new InvalidOperationException("插件自带的切号已停用，请使用 Antigravity Account Manager 切换账号");
+                    throw new InvalidOperationException("插件自带的切号已停用，请使用 AIToolManager 切换账号");
                 return null;
         }
     }
@@ -473,13 +533,71 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
     {
         EnhancementSettings currentSettings = _options.Settings.Get();
         string pricingMode = currentSettings.PricingMode.Length > 0 ? currentSettings.PricingMode : "standard";
-        JsonObject parsed = _sessions.Parse(Text(request, "conversationId"), includeSessions: false, strict: true, execution: Property(request, "execution"), _options.AntigravityDataDirectory);
-        parsed["costUsd"] = Js.Num(Pricing.EstimateRequestsCost(parsed["requests"]!.AsArray().OfType<JsonObject>(), _pricing.Get()["rates"] as JsonArray, pricingMode));
+        bool compact = Flag(request, "compact");
+        JsonObject parsed = _sessions.Parse(Text(request, "conversationId"), includeSessions: false, strict: true, execution: Property(request, "execution"), _options.AntigravityDataDirectory, compact: compact);
+        JsonArray? allRequests = parsed["requests"] as JsonArray;
+        parsed["costUsd"] = Js.Num(Pricing.EstimateRequestsCost(allRequests?.OfType<JsonObject>(), _pricing.Get()["rates"] as JsonArray, pricingMode));
+        if (compact && allRequests is { Count: > 0 })
+            parsed["requests"] = CompactRequestsForLiveUi(allRequests);
         parsed["settings"] = SettingsJson(currentSettings);
-        LastState = parsed;
+        // 仅向本软件界面缓存轻量摘要，绝不把整场对话的完整 turns/requests 树长期挂在内存里
+        LastState = BuildSummaryStateSnapshot(parsed);
         await Task.CompletedTask;
         return parsed;
     }
+
+    /// <summary>
+    /// 注入页面实时轮询仅需要：1) 最后一条请求（检测变更）；2) 最近一条非报错且有输入/缓存 token 的请求（供 5 分钟缓存观察窗计算）。
+    /// 裁剪后单次 state 回复体积由数 MB 降至数 KB，彻底避免 LOH 大数组与 ArrayPool 膨胀。
+    /// </summary>
+    private static JsonArray CompactRequestsForLiveUi(JsonArray requests)
+    {
+        JsonObject? last = requests[^1] as JsonObject;
+        JsonObject? latestCacheable = null;
+        double latestCacheableTs = double.NegativeInfinity;
+        foreach (var node in requests)
+        {
+            if (node is not JsonObject req) continue;
+            if (Js.Truthy(req["error"])) continue;
+            double? ts = Js.Finite(req["timestampMs"]);
+            if (ts is null || ts <= 0) continue;
+            double totalIn = Js.Number(req["inputTokens"]) + Js.Number(req["cacheReadTokens"]);
+            if (totalIn <= 0) continue;
+            if (ts.Value > latestCacheableTs)
+            {
+                latestCacheableTs = ts.Value;
+                latestCacheable = req;
+            }
+        }
+
+        static JsonObject SlimRequest(JsonObject req) => new()
+        {
+            ["id"] = req["id"]?.DeepClone(),
+            ["timestampMs"] = req["timestampMs"]?.DeepClone(),
+            ["model"] = req["model"]?.DeepClone(),
+            ["inputTokens"] = req["inputTokens"]?.DeepClone(),
+            ["cacheReadTokens"] = req["cacheReadTokens"]?.DeepClone(),
+            ["outputTokens"] = req["outputTokens"]?.DeepClone(),
+            ["error"] = Js.Truthy(req["error"]) ? "error" : "",
+        };
+
+        var result = new JsonArray();
+        if (latestCacheable is not null && !ReferenceEquals(latestCacheable, last))
+            result.Add(SlimRequest(latestCacheable));
+        if (last is not null)
+            result.Add(SlimRequest(last));
+        return result;
+    }
+
+    private static JsonObject BuildSummaryStateSnapshot(JsonObject parsed) => new()
+    {
+        ["conversationId"] = parsed["conversationId"]?.DeepClone(),
+        ["modelName"] = parsed["modelName"]?.DeepClone(),
+        ["contextWindow"] = parsed["contextWindow"]?.DeepClone(),
+        ["telemetry"] = parsed["telemetry"]?.DeepClone(),
+        ["progress"] = parsed["progress"]?.DeepClone(),
+        ["costUsd"] = parsed["costUsd"]?.DeepClone(),
+    };
 
     private async Task<JsonObject> SubagentStatsAsync(JsonElement request, CancellationToken ct)
     {
@@ -496,7 +614,7 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             ct.ThrowIfCancellationRequested();
             try
             {
-                JsonObject parsed = _sessions.Parse(id, includeSessions: false, strict: true, execution: null, _options.AntigravityDataDirectory);
+                JsonObject parsed = _sessions.Parse(id, includeSessions: false, strict: true, execution: null, _options.AntigravityDataDirectory, compact: true);
                 JsonObject? summary = Subagents.SummarizeSession(parsed, rates, pricingMode);
                 JsonObject? telemetry = summary?["telemetry"] as JsonObject;
                 if (summary is null) continue;
@@ -640,7 +758,7 @@ public sealed class EnhancementRpcDispatcher : IEnhancementRpcHandler
             && patch.TryGetProperty("multiAccount", out var multiAccount)
             && multiAccount.ValueKind == JsonValueKind.True)
         {
-            throw new InvalidOperationException("插件自带的切号已停用，请使用 Antigravity Account Manager 切换账号");
+            throw new InvalidOperationException("插件自带的切号已停用，请使用 AIToolManager 切换账号");
         }
 
         EnhancementSettings? next = _options.Settings.SetPatch(patch, out string? error);

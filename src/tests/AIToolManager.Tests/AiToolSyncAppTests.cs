@@ -1,0 +1,865 @@
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using AIToolManager.App;
+using AIToolManager.App.ViewModels;
+using AIToolManager.App.Views;
+using Core.Accounts.AiToolSync;
+using Core.Common.Config;
+using Xunit;
+using ZstdSharp;
+using MainWindow = AIToolManager.App.MainWindow;
+
+namespace AIToolManager.Tests;
+
+/// <summary>
+/// 主程序层的 AI-Tool 安全联动 + Codex 切号端到端验证与 WPF 多 DPI 渲染排版测试：
+/// 全部在 AppTestHost 隔离目录 + 本地回环 Mock AI-Tool 服务器中运行，绝不触碰真实 ~/.codex 或真实配置。
+/// </summary>
+public class AiToolSyncAppTests
+{
+    private const double PixelTolerance = 0.5;
+    private static AppTestHost Host => AppTestHost.Shared;
+
+    [Fact]
+    public async Task Settings_ai_tool_sync_validates_before_mutating_persists_with_dpapi_and_handshakes_safely()
+    {
+        _ = Host;
+        const string validToken = "atsync_appkey01.supersecretvalue123";
+        const string rotatedToken = "atsync_appkey02.anothersecretvalue456";
+
+        var seenClientIdHeaders = new List<string?>();
+        using var server = StartMockAiToolServer(
+            expectedTokens: new Dictionary<string, (string ClientId, string ClientName)>
+            {
+                [validToken] = ("client-alpha", "Win Desktop Alpha"),
+                [rotatedToken] = ("client-beta", "Win Desktop Beta"),
+            },
+            onRequest: (path, clientIdHeader, _) =>
+            {
+                if (path == "/sync/v1/ping")
+                    seenClientIdHeaders.Add(clientIdHeader);
+            });
+
+        // 验证隐私红线：默认配置绝不能预置任何私人域名
+        Assert.Equal("", AiToolSyncConfig.DefaultBaseUrl);
+        Assert.Equal("", new AiToolSyncConfig().BaseUrl);
+
+        var origSync = SnapshotSyncConfig(AppServices.Config.AiToolSync);
+        int origInterval = AppServices.Config.AutoRefresh.IntervalMinutes;
+        try
+        {
+            var vm = AppTestHost.RunOnUi(() => new SettingsViewModel());
+            var toasts = new List<string>();
+            vm.Toast += m => toasts.Add(m);
+
+            AppTestHost.RunOnUi(vm.ReloadFromConfig);
+
+            // 1. 公网 HTTP 地址在保存前必须被拦截，且不能污染内存中的其他设置（如 RefreshIntervalMinutes）
+            AppTestHost.RunOnUi(() =>
+            {
+                vm.RefreshIntervalMinutes = "17";
+                vm.AiToolSyncEnabled = true;
+                vm.AiToolBaseUrl = "http://aitool.example.com:5029";
+                vm.AiToolSyncTokenInput = validToken;
+            });
+            await vm.SaveAsync();
+            Assert.Contains(toasts, t => t.Contains("HTTPS"));
+            Assert.Equal(origInterval, AppServices.Config.AutoRefresh.IntervalMinutes);
+            Assert.False(AppServices.Config.AiToolSync.Enabled);
+
+            // 2. 畸形令牌（缺少点号）也必须在写入前被拦截，不能污染 AiToolSync.Enabled
+            toasts.Clear();
+            AppTestHost.RunOnUi(() =>
+            {
+                vm.AiToolBaseUrl = server.BaseUrl;
+                vm.AiToolSyncTokenInput = "atsync_nodot";
+            });
+            await vm.SaveAsync();
+            Assert.Contains(toasts, t => t.Contains("格式无效"));
+            Assert.False(AppServices.Config.AiToolSync.Enabled);
+
+            // 3. 合法地址 + 合法令牌保存：DPAPI 加密落盘，config.json 中无明文令牌，输入框自动清空
+            toasts.Clear();
+            AppTestHost.RunOnUi(() =>
+            {
+                vm.RefreshIntervalMinutes = origInterval.ToString();
+                vm.AiToolSyncEnabled = true;
+                vm.AiToolBaseUrl = server.BaseUrl;
+                vm.AiToolSyncTokenInput = validToken;
+            });
+            await vm.SaveAsync();
+            AppServices.FlushPendingConfigSaves();
+
+            Assert.True(AppServices.Config.AiToolSync.Enabled);
+            Assert.Equal(server.BaseUrl, AppServices.Config.AiToolSync.BaseUrl);
+            Assert.Equal("", vm.AiToolSyncTokenInput);
+            Assert.True(vm.AiToolHasStoredToken);
+            Assert.Contains("atsync_app", vm.AiToolStoredTokenMask);
+            Assert.Equal(validToken, SyncTokenProtector.Unprotect(AppServices.Config.AiToolSync.ProtectedSyncToken));
+
+            string persistedJson = File.ReadAllText(Path.Combine(Host.Root, "config.json"));
+            Assert.DoesNotContain("supersecretvalue123", persistedJson);
+
+            // 4. 测试已存令牌握手：成功后自动记录服务端返回的 clientId
+            await vm.TestAiToolSyncAsync();
+            Assert.Contains("连接成功", vm.AiToolSyncStatusText);
+            Assert.Contains("Win Desktop Alpha", vm.AiToolSyncStatusText);
+            Assert.Equal("client-alpha", AppServices.Config.AiToolSync.ClientId);
+
+            // 5. 输入框粘贴新令牌测试握手：绝不能携带旧的 client-alpha 头，且不篡改未保存的旧 ClientId
+            seenClientIdHeaders.Clear();
+            AppTestHost.RunOnUi(() => vm.AiToolSyncTokenInput = rotatedToken);
+            await vm.TestAiToolSyncAsync();
+            Assert.Single(seenClientIdHeaders);
+            Assert.Null(seenClientIdHeaders[0]);
+            Assert.Contains("Win Desktop Beta", vm.AiToolSyncStatusText);
+            Assert.Equal("client-alpha", AppServices.Config.AiToolSync.ClientId);
+
+            // 6. 清除令牌命令：清空密文、ClientId 并关闭联动
+            AppTestHost.RunOnUi(vm.ClearAiToolSyncToken);
+            Assert.False(vm.AiToolSyncEnabled);
+            Assert.False(vm.AiToolHasStoredToken);
+            Assert.Null(AppServices.Config.AiToolSync.ProtectedSyncToken);
+            Assert.Null(AppServices.Config.AiToolSync.ClientId);
+
+            // 7. 无 AI-Tool 独立模式保障：AI-Tool 仅为可选增强，关闭且地址留空时可正常保存设置、后台同步静默跳过、默认本地账号页完全独立运行
+            toasts.Clear();
+            AppTestHost.RunOnUi(() =>
+            {
+                vm.AiToolSyncEnabled = false;
+                vm.AiToolBaseUrl = "";
+                vm.AiToolSyncTokenInput = "";
+            });
+            await vm.SaveAsync();
+            Assert.Contains(toasts, t => t.Contains("已保存"));
+            Assert.False(AppServices.Config.AiToolSync.Enabled);
+            Assert.Equal("", AppServices.Config.AiToolSync.BaseUrl);
+            var noopSync = await AppServices.CodexSyncWorker.RunSyncOnceAsync();
+            Assert.Null(noopSync.Error);
+            var standaloneAccountsVm = AppTestHost.RunOnUi(() => new AccountsViewModel());
+            Assert.True(standaloneAccountsVm.IsAntigravityTab);
+            Assert.False(standaloneAccountsVm.IsGoogleAiToolTab);
+            Assert.False(standaloneAccountsVm.IsCodexTab);
+        }
+        finally
+        {
+            AppServices.Config.AiToolSync = origSync;
+            AppServices.Config.AutoRefresh.IntervalMinutes = origInterval;
+            AppServices.SaveConfig();
+        }
+    }
+
+    [Fact]
+    public async Task Accounts_codex_tab_end_to_end_pull_switch_refresh_quota_and_sync_usage()
+    {
+        _ = Host;
+        const string token = "atsync_e2ekey01.e2esecret987654";
+
+        // 确认 AppTestHost 已将 CodexSwitcher 完全隔离在临时目录，未指向真实用户目录
+        Assert.StartsWith(Host.Root, AppServices.CodexSwitcher.CodexHome, StringComparison.OrdinalIgnoreCase);
+
+        // 先在隔离的 .codex 目录写入带 custom provider 的 config.toml，验证切号时自动清理
+        Directory.CreateDirectory(AppServices.CodexSwitcher.CodexHome);
+        File.WriteAllText(AppServices.CodexSwitcher.ConfigTomlPath, """
+            model = "gpt-6.1-terra"
+            model_provider = "custom"
+            [model_providers.custom]
+            base_url = "http://192.168.1.10:5029/v1"
+            [mcp_servers.keepme]
+            url = "http://127.0.0.1:9999/mcp"
+            """);
+
+        int quotaRefreshCalls = 0;
+        var uploadedUsageKeys = new List<string>();
+        using var server = StartMockAiToolServer(
+            expectedTokens: new Dictionary<string, (string, string)> { [token] = ("cli-e2e", "E2E Host") },
+            onQuotaRefresh: () => quotaRefreshCalls++,
+            onUsageUpload: keys => uploadedUsageKeys.AddRange(keys));
+
+        // 验证隐私红线：默认配置绝不能预置任何私人域名
+        Assert.Equal("", AiToolSyncConfig.DefaultBaseUrl);
+        Assert.Equal("", new AiToolSyncConfig().BaseUrl);
+
+        var origSync = SnapshotSyncConfig(AppServices.Config.AiToolSync);
+        try
+        {
+            AppServices.Config.AiToolSync = new AiToolSyncConfig
+            {
+                Enabled = true,
+                BaseUrl = server.BaseUrl,
+                ClientId = "cli-e2e",
+                ProtectedSyncToken = SyncTokenProtector.Protect(token),
+                AutoUploadCodexUsage = true,
+                AutoReportCredentialRotation = true,
+                AutoRestartCodexDesktopOnSwitch = false, // 测试绝不重启本机可能运行的 ChatGPT.exe
+            };
+
+            var accountsVm = AppTestHost.RunOnUi(() => new AccountsViewModel());
+            var toasts = new List<string>();
+            accountsVm.Toast += m => toasts.Add(m);
+
+            // 切换到 Codex Tab -> 自动触发首次拉取
+            await accountsVm.SwitchProviderTabCommand.ExecuteAsync("codex");
+            Assert.True(accountsVm.IsCodexTab);
+            Assert.False(accountsVm.IsAntigravityTab);
+            Assert.True(accountsVm.Codex.IsConnected);
+            Assert.DoesNotContain(server.BaseUrl, accountsVm.Codex.StatusBannerText); // 状态横幅绝不暴露服务端 URL
+            Assert.Equal(4, accountsVm.Codex.TotalCount);
+            Assert.Equal(1, accountsVm.Codex.HealthyCount);
+            Assert.False(accountsVm.Codex.IsOfficialConfigClean);
+
+            // 验证 4 种账号状态的门禁与余量换算（已用 -> 剩余）
+            var healthy = accountsVm.Codex.Accounts.Single(a => a.Id == "codex-ok");
+            var cooling = accountsVm.Codex.Accounts.Single(a => a.Id == "codex-cool");
+            var reauth = accountsVm.Codex.Accounts.Single(a => a.Id == "codex-reauth");
+            var disabled = accountsVm.Codex.Accounts.Single(a => a.Id == "codex-disabled");
+
+            Assert.True(healthy.CanSwitch);
+            Assert.Equal(77, healthy.FiveHourRemainingPct); // 100 - 23.4 = 76.6 -> 77
+            Assert.Equal(60, healthy.WeeklyRemainingPct);   // 100 - 40.0 = 60
+            Assert.False(cooling.CanSwitch);
+            Assert.Equal("warning", cooling.StatusKind);
+            Assert.False(reauth.CanSwitch);
+            Assert.Equal("error", reauth.StatusKind);
+            // 代理侧停用的账号允许切号供本机 Codex 桌面端独占使用（与 AI-Tool 服务端策略一致）
+            Assert.True(disabled.CanSwitch);
+            Assert.Equal("代理已停", disabled.Status);
+            Assert.Equal("muted", disabled.StatusKind);
+
+            // 搜索过滤与无匹配空态
+            AppTestHost.RunOnUi(() => accountsVm.Codex.SearchText = "nobody-matches-xyz");
+            Assert.True(accountsVm.Codex.ShowNoFilterMatch);
+            Assert.False(accountsVm.Codex.HasFilteredResults);
+            AppTestHost.RunOnUi(() => accountsVm.Codex.SearchText = "alpha");
+            Assert.Single(accountsVm.Codex.FilteredAccounts);
+            AppTestHost.RunOnUi(() => accountsVm.Codex.SearchText = "");
+
+            // 切号：向模拟服务端申请租约 -> 自动清理 config.toml -> 原子写入隔离目录 auth.json（且绝不触发真实 Codex Desktop 重启）
+            await accountsVm.Codex.SwitchCodexAccountAsync(healthy);
+            Assert.True(accountsVm.Codex.IsOfficialConfigClean);
+            Assert.DoesNotContain("已重启 Codex Desktop", accountsVm.Codex.StatusBannerText);
+            var auth = AppServices.CodexSwitcher.ReadCurrentAuth();
+            Assert.NotNull(auth?.Tokens);
+            Assert.Equal("at-e2e-ok", auth!.Tokens!.AccessToken);
+            Assert.Equal("ws-alpha-001", auth.Tokens.AccountId);
+            Assert.True(accountsVm.Codex.Accounts.Single(a => a.Id == "codex-ok").IsCurrentAccount);
+            Assert.Contains("[mcp_servers.keepme]", File.ReadAllText(AppServices.CodexSwitcher.ConfigTomlPath));
+
+            // 刷新远端额度
+            await accountsVm.Codex.RefreshRemoteQuotaAsync(accountsVm.Codex.Accounts.Single(a => a.Id == "codex-ok"));
+            Assert.Equal(1, quotaRefreshCalls);
+
+            // 写入一份隔离的官方 .jsonl.zst 并点击「立即回传日志」
+            string sessDir = Path.Combine(AppServices.CodexSwitcher.CodexHome, "sessions", "2026", "12", "29");
+            Directory.CreateDirectory(sessDir);
+            string nowIso = DateTimeOffset.UtcNow.ToString("O");
+            string rolloutText = string.Join('\n', new[]
+            {
+                JsonSerializer.Serialize(new
+                {
+                    timestamp = nowIso,
+                    ordinal = 0,
+                    type = "session_meta",
+                    payload = new { session_id = "sess-e2e", model_provider = "openai", account_id = "ws-alpha-001" },
+                }),
+                JsonSerializer.Serialize(new
+                {
+                    timestamp = nowIso,
+                    ordinal = 1,
+                    type = "turn_context",
+                    payload = new { turn_id = "turn-e2e", model = "gpt-5.4", effort = "high" },
+                }),
+                JsonSerializer.Serialize(new
+                {
+                    timestamp = nowIso,
+                    ordinal = 2,
+                    type = "token_usage_record",
+                    payload = new
+                    {
+                        thread_id = "sess-e2e",
+                        turn_id = "turn-e2e",
+                        response_id = "resp_e2e_001",
+                        usage = new { input_tokens = 5000, cached_input_tokens = 3000, output_tokens = 200, total_tokens = 5200 },
+                    },
+                }),
+            });
+            using (var comp = new Compressor())
+            {
+                File.WriteAllBytes(
+                    Path.Combine(sessDir, "rollout-e2e.jsonl.zst"),
+                    comp.Wrap(Encoding.UTF8.GetBytes(rolloutText)).ToArray());
+            }
+
+            await accountsVm.Codex.SyncUsageNowAsync();
+            Assert.Contains("resp:resp_e2e_001", uploadedUsageKeys);
+            Assert.Contains("待传 0 条", accountsVm.Codex.UsageSyncSummaryText);
+        }
+        finally
+        {
+            AppServices.Config.AiToolSync = origSync;
+            AppServices.SaveConfig();
+        }
+    }
+
+    [Fact]
+    public void Codex_and_settings_views_render_cleanly_across_dpis_without_clipping_or_binding_errors()
+    {
+        _ = Host;
+
+        var (problems, bindingErrors) = AppTestHost.RunOnUi(() =>
+        {
+            var bindingCapture = new BindingTraceListener();
+            PresentationTraceSources.Refresh();
+            PresentationTraceSources.DataBindingSource.Switch.Level = SourceLevels.Warning;
+            PresentationTraceSources.DataBindingSource.Listeners.Add(bindingCapture);
+
+            var window = new MainWindow();
+            typeof(MainWindow).GetField("_runtimeInitialized", AppTestHost.Private)!.SetValue(window, true);
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -20000;
+            window.Top = -20000;
+            window.ShowInTaskbar = false;
+            window.ShowActivated = false;
+            window.Show();
+
+            var layoutProblems = new List<string>();
+            try
+            {
+                var main = (MainViewModel)window.DataContext;
+
+                // 准备长文本边界数据给 Settings 页的 AI-Tool 卡片
+                main.Settings.ReloadFromConfig();
+                main.Settings.AiToolSyncEnabled = true;
+                main.Settings.AiToolBaseUrl = "https://aitool.example.com:5029";
+                main.Settings.AiToolStoredTokenMask = "已加密保存（atsync_aabb…90），留空保持不变";
+                main.Settings.AiToolSyncStatusText = "✓ 连接成功 · 客户端「Desktop-Workstation-Win11」· 权限：codex:read, codex:lease, codex:report, codex:usage";
+
+                // 准备包含真实长中文倒计时文案的多态 Codex 账号卡片（复现并严防挤字截断）
+                var sampleCodexRows = new List<CodexAccountRowVm>
+                {
+                    new(new SyncCodexAccountDto
+                    {
+                        Id = "c1", DisplayName = "Team-Primary", Email = "member-primary@example.com",
+                        AccountId = "ws-9f31d220-8a77-4f6b-910c", PlanType = "team", IsEnabled = true,
+                        FiveHourUsedPercent = 0, WeeklyUsedPercent = 16,
+                        TokenExpiresAt = DateTimeOffset.UtcNow.AddDays(3).ToString("O"),
+                        Windows = [new() { Id = "five-hour", ResetLabel = "4小时32分后重置" }, new() { Id = "weekly", ResetLabel = "6天18小时31分后重置" }],
+                    }, isCurrent: true),
+                    new(new SyncCodexAccountDto
+                    {
+                        Id = "c2", DisplayName = "Team-Backup", Email = "backup-member-longname@example.com",
+                        AccountId = "ws-team-1234567890", PlanType = "pro", IsEnabled = true,
+                        FiveHourUsedPercent = 2, WeeklyUsedPercent = 17,
+                        TokenExpiresAt = DateTimeOffset.UtcNow.AddDays(9).ToString("O"),
+                        Windows = [new() { Id = "five-hour", ResetLabel = "4小时30分后重置" }, new() { Id = "weekly", ResetLabel = "6天18小时30分后重置" }],
+                    }, isCurrent: false),
+                    new(new SyncCodexAccountDto
+                    {
+                        Id = "c3", DisplayName = "Go-免费", Email = "free-user@example.com",
+                        AccountId = "ws-disabled-9999", PlanType = "go", IsEnabled = false,
+                        TokenExpiresAt = DateTimeOffset.UtcNow.AddDays(9).ToString("O"),
+                    }, isCurrent: false),
+                    new(new SyncCodexAccountDto
+                    {
+                        Id = "c4", DisplayName = "Plus-日常", Email = "plus-user@example.com",
+                        AccountId = "ws-plus-abcdef123456", PlanType = "plus", IsEnabled = true,
+                        FiveHourUsedPercent = 2, WeeklyUsedPercent = 16,
+                        TokenExpiresAt = DateTimeOffset.UtcNow.AddDays(1).ToString("O"),
+                        Windows = [new() { Id = "five-hour", ResetLabel = "3小时33分后重置" }, new() { Id = "weekly", ResetLabel = "6天16小时52分后重置" }],
+                    }, isCurrent: false),
+                };
+
+                // 准备包含真实长中文倒计时文案的多态 Antigravity (AI-Tool) 账号卡片
+                var sampleGoogleRows = new List<GoogleAiToolAccountRowVm>
+                {
+                    new(new SyncGoogleAccountDto
+                    {
+                        Id = "g1", DisplayName = "AGY-Pro-主力", Email = "agy-primary@example.com",
+                        SubscriptionTier = "pro", IsEnabled = false, HasDeviceProfile = true, DeviceProfileFingerprint = "11112222",
+                        Windows =
+                        [
+                            new() { Id = "gemini-5h", Label = "Gemini 5H", UsedPercent = 12, ResetLabel = "4小时32分后重置" },
+                            new() { Id = "gemini-weekly", Label = "Gemini 周配额", UsedPercent = 28, ResetLabel = "6天18小时31分后重置" },
+                            new() { Id = "claude-gpt-oss", Label = "Claude/3P", UsedPercent = 15, ResetLabel = "4小时32分后重置" },
+                        ],
+                    }, isCurrent: true),
+                    new(new SyncGoogleAccountDto
+                    {
+                        Id = "g2", DisplayName = "AGY-Ultra-备选", Email = "agy-ultra-longname@example.com",
+                        SubscriptionTier = "ultra", IsEnabled = true, HasDeviceProfile = false,
+                        Windows =
+                        [
+                            new() { Id = "gemini-5h", Label = "Gemini 5H", UsedPercent = 5, ResetLabel = "3小时18分后重置" },
+                            new() { Id = "gemini-weekly", Label = "Gemini 周配额", UsedPercent = 42, ResetLabel = "5天11小时20分后重置" },
+                        ],
+                    }, isCurrent: false),
+                    new(new SyncGoogleAccountDto
+                    {
+                        Id = "g3", DisplayName = "AGY-封禁隔离", Email = "agy-banned@example.com",
+                        SubscriptionTier = "free", IsEnabled = false, DisabledByUpstream = true, HasDeviceProfile = true, DeviceProfileFingerprint = "deadbeef",
+                    }, isCurrent: false),
+                };
+
+                string? previewDir = Environment.GetEnvironmentVariable("AGM_RENDER_PREVIEW_DIR");
+                if (!string.IsNullOrWhiteSpace(previewDir))
+                {
+                    Directory.CreateDirectory(previewDir);
+                    foreach (string theme in new[] { "Light", "Dark" })
+                    {
+                        AIToolManager.App.App.ApplyThemeResource(theme);
+                        VisualTreeHelper.SetRootDpi(window, new DpiScale(1.0, 1.0));
+                        window.Width = 1260;
+                        window.Height = 820;
+                        main.Navigate("accounts");
+                        main.Accounts.ActiveProviderTab = "google-aitool";
+                        main.Accounts.GoogleCloud.IsConnected = true;
+                        main.Accounts.GoogleCloud.IsExclusiveDesktopEnabled = true;
+                        main.Accounts.GoogleCloud.ProtectionBadgeText = "✓ 桌面独占防撞车：开启";
+                        main.Accounts.GoogleCloud.StatusBannerText = "已连接 AI-Tool · 共 3 个 Antigravity 账号（更新于 16:30:00）";
+                        main.Accounts.GoogleCloud.CurrentActiveLabel = "当前激活：agy-primary@example.com · 指纹 #11112222";
+                        main.Accounts.GoogleCloud.UsageSyncSummaryText = "日志回传：待传 0 条 · 累计 48 条 · 16:29:10";
+                        main.Accounts.GoogleCloud.Accounts = new System.Collections.ObjectModel.ObservableCollection<GoogleAiToolAccountRowVm>(sampleGoogleRows);
+                        main.Accounts.GoogleCloud.SearchText = "";
+                        InvokeGoogleApplyFilter(main.Accounts.GoogleCloud);
+                        window.UpdateLayout();
+                        SaveVisualPng(window, Path.Combine(previewDir, $"google-{theme.ToLowerInvariant()}-1260.png"));
+
+                        window.Width = 1040;
+                        window.Height = 680;
+                        window.UpdateLayout();
+                        SaveVisualPng(window, Path.Combine(previewDir, $"google-{theme.ToLowerInvariant()}-1040.png"));
+
+                        window.Width = 1260;
+                        window.Height = 820;
+                        main.Accounts.ActiveProviderTab = "codex";
+                        main.Accounts.Codex.IsConnected = true;
+                        main.Accounts.Codex.StatusBannerText = "已连接 AI-Tool · 共 4 个 Codex 账号（更新于 15:15:00）";
+                        main.Accounts.Codex.CurrentActiveLabel = "当前激活：member-primary@example.com (ws-9f31d)";
+                        main.Accounts.Codex.OfficialConfigStatusText = "✓ 本地配置：纯官方";
+                        main.Accounts.Codex.UsageSyncSummaryText = "日志回传：待传 0 条 · 累计 24 条 · 15:14:30";
+                        main.Accounts.Codex.Accounts = new System.Collections.ObjectModel.ObservableCollection<CodexAccountRowVm>(sampleCodexRows);
+                        main.Accounts.Codex.SearchText = "";
+                        InvokeCodexApplyFilter(main.Accounts.Codex);
+                        window.UpdateLayout();
+                        SaveVisualPng(window, Path.Combine(previewDir, $"codex-{theme.ToLowerInvariant()}-1260.png"));
+
+                        main.Navigate("settings");
+                        window.Width = 1260;
+                        window.Height = 820;
+                        window.UpdateLayout();
+                        var sv = Descendants((FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content).OfType<ScrollViewer>().FirstOrDefault();
+                        sv?.ScrollToVerticalOffset(520);
+                        window.UpdateLayout();
+                        SaveVisualPng(window, Path.Combine(previewDir, $"settings-{theme.ToLowerInvariant()}-1260.png"));
+                        sv?.ScrollToTop();
+                    }
+                    AIToolManager.App.App.ApplyThemeResource("Dark");
+                }
+
+                foreach (double scale in new[] { 1.0, 1.25, 1.5, 1.75, 2.0 })
+                {
+                    VisualTreeHelper.SetRootDpi(window, new DpiScale(scale, scale));
+                    window.InvalidateMeasure();
+                    window.InvalidateArrange();
+
+                    foreach (var (width, height) in new[] { (1260.0, 820.0), (1040.0, 680.0) })
+                    {
+                        string size = $"{width:0}×{height:0}" + (scale == 1.0 ? "" : $"@{scale * 100:0}%");
+                        window.Width = width;
+                        window.Height = height;
+
+                        // 1. SettingsView 排版检查
+                        main.Navigate("settings");
+                        window.UpdateLayout();
+                        var settingsView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                        Assert.Equal(typeof(SettingsView), settingsView.GetType());
+                        CheckViewTexts(settingsView, size, "settings", layoutProblems);
+
+                        // 2. AccountsView -> Codex Tab（卡片态、空态、搜索无匹配态）
+                        main.Navigate("accounts");
+                        main.Accounts.ActiveProviderTab = "codex";
+                        main.Accounts.Codex.IsConnected = true;
+                        main.Accounts.Codex.StatusBannerText = "已连接 AI-Tool · 共 4 个 Codex 账号（更新于 14:55:00）";
+                        main.Accounts.Codex.CurrentActiveLabel = "当前激活：member-primary@example.com (ws-9f31d)";
+                        main.Accounts.Codex.OfficialConfigStatusText = "✓ 本地配置：纯官方";
+                        main.Accounts.Codex.UsageSyncSummaryText = "日志回传：待传 3 条 · 累计 128 条 · 14:55:00";
+
+                        // 2a. 卡片态（含长中文重置文案，严格断言核心标签与百分比绝不截断！）
+                        main.Accounts.Codex.Accounts = new System.Collections.ObjectModel.ObservableCollection<CodexAccountRowVm>(sampleCodexRows);
+                        main.Accounts.Codex.SearchText = "";
+                        InvokeCodexApplyFilter(main.Accounts.Codex);
+                        window.UpdateLayout();
+                        var accountsView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                        Assert.Equal(typeof(AccountsView), accountsView.GetType());
+                        var visibleBlocks = Descendants(accountsView).OfType<TextBlock>().Where(t => t.IsVisible).ToList();
+                        var visibleTexts = visibleBlocks.Select(TextOf).ToList();
+                        Assert.Contains("当前使用", visibleTexts);
+                        Assert.Contains("代理已停", visibleTexts);
+                        Assert.Contains("5H 剩余", visibleTexts);
+                        Assert.Contains("周配额剩余", visibleTexts);
+                        Assert.Contains("6天18小时31分后重置", visibleTexts);
+                        // 严防红框同类事故：5H 剩余、周配额剩余、100%、84%、长中文倒计时全部必须完整放得下，绝不能被挤成省略号
+                        foreach (var keyBlock in visibleBlocks.Where(b =>
+                            TextOf(b) is "5H 剩余" or "周配额剩余" or "100%" or "84%" or "83%" or "98%" or "4小时32分后重置" or "6天18小时31分后重置"))
+                        {
+                            if (IsWiderThanItsBox(keyBlock))
+                                layoutProblems.Add($"[{size}/accounts/codex-cards] 关键配额文案「{TextOf(keyBlock)}」被挤截断（需要 {WantedWidth(keyBlock):0}px，只有 {keyBlock.RenderSize.Width:0}px）");
+                        }
+                        CheckViewTexts(accountsView, size, "accounts/codex-cards", layoutProblems);
+
+                        // 2b. 搜索无匹配态
+                        main.Accounts.Codex.SearchText = "no-such-account";
+                        window.UpdateLayout();
+                        CheckViewTexts(accountsView, size, "accounts/codex-nomatch", layoutProblems);
+
+                        // 2c. 空态
+                        main.Accounts.Codex.SearchText = "";
+                        main.Accounts.Codex.Accounts = new System.Collections.ObjectModel.ObservableCollection<CodexAccountRowVm>();
+                        InvokeCodexApplyFilter(main.Accounts.Codex);
+                        window.UpdateLayout();
+                        CheckViewTexts(accountsView, size, "accounts/codex-empty", layoutProblems);
+
+                        // 3. AccountsView -> Antigravity (AI-Tool) 云端 Tab（卡片态 + 无匹配态 + 空态）
+                        main.Accounts.ActiveProviderTab = "google-aitool";
+                        main.Accounts.GoogleCloud.IsConnected = true;
+                        main.Accounts.GoogleCloud.IsExclusiveDesktopEnabled = true;
+                        main.Accounts.GoogleCloud.ProtectionBadgeText = "✓ 桌面独占防撞车：开启";
+                        main.Accounts.GoogleCloud.StatusBannerText = "已连接 AI-Tool · 共 3 个 Antigravity 账号（更新于 16:30:00）";
+                        main.Accounts.GoogleCloud.CurrentActiveLabel = "当前激活：agy-primary@example.com · 指纹 #11112222";
+                        main.Accounts.GoogleCloud.UsageSyncSummaryText = "日志回传：待传 0 条 · 累计 48 条 · 16:29:10";
+                        main.Accounts.GoogleCloud.Accounts = new System.Collections.ObjectModel.ObservableCollection<GoogleAiToolAccountRowVm>(sampleGoogleRows);
+                        main.Accounts.GoogleCloud.SearchText = "";
+                        InvokeGoogleApplyFilter(main.Accounts.GoogleCloud);
+                        window.UpdateLayout();
+                        var gBlocks = Descendants(accountsView).OfType<TextBlock>().Where(t => t.IsVisible).ToList();
+                        var gTexts = gBlocks.Select(TextOf).ToList();
+                        Assert.Contains("桌面独占", gTexts);
+                        Assert.Contains("代理池运行中", gTexts);
+                        Assert.Contains("独立指纹 #11112222", gTexts);
+                        Assert.Contains("上游封禁", gTexts);
+                        foreach (var keyBlock in gBlocks.Where(b =>
+                            TextOf(b) is "Gemini 5H" or "Gemini 周配额" or "88%" or "72%" or "95%" or "58%" or "4小时32分后重置" or "6天18小时31分后重置"))
+                        {
+                            if (IsWiderThanItsBox(keyBlock))
+                                layoutProblems.Add($"[{size}/accounts/google-cards] 关键配额文案「{TextOf(keyBlock)}」被挤截断（需要 {WantedWidth(keyBlock):0}px，只有 {keyBlock.RenderSize.Width:0}px）");
+                        }
+                        CheckViewTexts(accountsView, size, "accounts/google-cards", layoutProblems);
+
+                        main.Accounts.GoogleCloud.SearchText = "no-match-xyz";
+                        window.UpdateLayout();
+                        CheckViewTexts(accountsView, size, "accounts/google-nomatch", layoutProblems);
+
+                        main.Accounts.GoogleCloud.SearchText = "";
+                        main.Accounts.GoogleCloud.Accounts = new System.Collections.ObjectModel.ObservableCollection<GoogleAiToolAccountRowVm>();
+                        InvokeGoogleApplyFilter(main.Accounts.GoogleCloud);
+                        window.UpdateLayout();
+                        CheckViewTexts(accountsView, size, "accounts/google-empty", layoutProblems);
+                    }
+                }
+            }
+            finally
+            {
+                PresentationTraceSources.DataBindingSource.Listeners.Remove(bindingCapture);
+                VisualTreeHelper.SetRootDpi(window, new DpiScale(1.0, 1.0));
+                window.PrepareForExit();
+                window.Close();
+            }
+
+            return (layoutProblems, bindingCapture.Messages.ToList());
+        });
+
+        Assert.True(problems.Count == 0, "排版问题：" + Environment.NewLine + string.Join(Environment.NewLine, problems));
+        Assert.True(bindingErrors.Count == 0, "WPF 绑定错误：" + Environment.NewLine + string.Join(Environment.NewLine, bindingErrors));
+    }
+
+    private static void SaveVisualPng(FrameworkElement visual, string filePath)
+    {
+        int w = Math.Max(1, (int)Math.Ceiling(visual.ActualWidth));
+        int h = Math.Max(1, (int)Math.Ceiling(visual.ActualHeight));
+        var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(visual);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(rtb));
+        using var fs = File.Create(filePath);
+        encoder.Save(fs);
+    }
+
+    private static void InvokeCodexApplyFilter(CodexAccountsViewModel vm)
+    {
+        typeof(CodexAccountsViewModel).GetMethod("ApplyFilter", AppTestHost.Private)!.Invoke(vm, null);
+    }
+
+    private static void InvokeGoogleApplyFilter(GoogleAiToolAccountsViewModel vm)
+    {
+        typeof(GoogleAiToolAccountsViewModel).GetMethod("ApplyFilter", AppTestHost.Private)!.Invoke(vm, null);
+    }
+
+    private static AiToolSyncConfig SnapshotSyncConfig(AiToolSyncConfig? src)
+    {
+        if (src is null) return new AiToolSyncConfig();
+        return JsonSerializer.Deserialize<AiToolSyncConfig>(JsonSerializer.Serialize(src)) ?? new AiToolSyncConfig();
+    }
+
+    // ---- 本地回环 Mock AI-Tool 同步服务器（严格校验 HMAC-SHA256 签名）----
+
+    private static MockAiToolServer StartMockAiToolServer(
+        Dictionary<string, (string ClientId, string ClientName)> expectedTokens,
+        Action<string, string?, string>? onRequest = null,
+        Action? onQuotaRefresh = null,
+        Action<IReadOnlyList<string>>? onUsageUpload = null)
+    {
+        var tcp = new TcpListener(IPAddress.Loopback, 0);
+        tcp.Start();
+        int port = ((IPEndPoint)tcp.LocalEndpoint).Port;
+        tcp.Stop();
+
+        var listener = new HttpListener();
+        string prefix = $"http://127.0.0.1:{port}/";
+        listener.Prefixes.Add(prefix);
+        listener.Start();
+
+        var cts = new CancellationTokenSource();
+        var loop = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync().ConfigureAwait(false); }
+                catch { break; }
+
+                try
+                {
+                    using var ms = new MemoryStream();
+                    await ctx.Request.InputStream.CopyToAsync(ms).ConfigureAwait(false);
+                    byte[] body = ms.ToArray();
+
+                    string authHeader = ctx.Request.Headers["Authorization"] ?? "";
+                    string token = authHeader.StartsWith("Bearer ", StringComparison.Ordinal) ? authHeader["Bearer ".Length..].Trim() : "";
+                    string ts = ctx.Request.Headers["X-Sync-Timestamp"] ?? "";
+                    string nonce = ctx.Request.Headers["X-Sync-Nonce"] ?? "";
+                    string sig = ctx.Request.Headers["X-Sync-Signature"] ?? "";
+                    string? clientIdHeader = ctx.Request.Headers["X-Sync-Client-Id"];
+                    string pathAndQuery = ctx.Request.RawUrl ?? "/";
+
+                    onRequest?.Invoke(pathAndQuery, clientIdHeader, Encoding.UTF8.GetString(body));
+
+                    if (!expectedTokens.TryGetValue(token, out var clientInfo))
+                    {
+                        await WriteJsonAsync(ctx.Response, 401, """{"success":false,"errorCode":"invalid_token","message":"invalid token"}""");
+                        continue;
+                    }
+                    if (!string.IsNullOrWhiteSpace(clientIdHeader) && !string.Equals(clientIdHeader, clientInfo.ClientId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await WriteJsonAsync(ctx.Response, 403, """{"success":false,"errorCode":"client_id_mismatch","message":"client id mismatch"}""");
+                        continue;
+                    }
+                    string expectedSig = AiToolSyncClient.ComputeSignatureHex(token, ctx.Request.HttpMethod, pathAndQuery, ts, nonce, body);
+                    if (!string.Equals(expectedSig, sig, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await WriteJsonAsync(ctx.Response, 401, """{"success":false,"errorCode":"invalid_signature","message":"bad hmac signature"}""");
+                        continue;
+                    }
+
+                    if (ctx.Request.HttpMethod == "GET" && pathAndQuery == "/sync/v1/ping")
+                    {
+                        await WriteJsonAsync(ctx.Response, 200, JsonSerializer.Serialize(new
+                        {
+                            success = true,
+                            data = new
+                            {
+                                ok = true,
+                                clientId = clientInfo.ClientId,
+                                clientName = clientInfo.ClientName,
+                                scopes = new[] { "codex:read", "codex:lease", "codex:report", "codex:usage" },
+                                serverTime = "2026-12-29T07:00:00Z",
+                            },
+                        }));
+                    }
+                    else if (ctx.Request.HttpMethod == "GET" && pathAndQuery == "/sync/v1/codex/accounts")
+                    {
+                        await WriteJsonAsync(ctx.Response, 200, """
+                            {"success":true,"data":{"accounts":[
+                                {"id":"codex-ok","displayName":"alpha@example.com","email":"alpha@example.com","accountId":"ws-alpha-001","planType":"pro","linkedSiteId":"site-alpha","isEnabled":true,"requiresReauth":false,"isQuotaCooling":false,"fiveHourUsedPercent":23.4,"weeklyUsedPercent":40.0,"windows":[{"id":"five-hour","resetLabel":"3h 10m"},{"id":"weekly","resetLabel":"4d 2h"}]},
+                                {"id":"codex-cool","displayName":"cool@example.com","email":"cool@example.com","accountId":"ws-cool-002","planType":"plus","linkedSiteId":"site-cool","isEnabled":true,"requiresReauth":false,"isQuotaCooling":true,"fiveHourUsedPercent":100,"weeklyUsedPercent":95},
+                                {"id":"codex-reauth","displayName":"reauth@example.com","email":"reauth@example.com","accountId":"ws-reauth-003","planType":"plus","linkedSiteId":"site-reauth","isEnabled":true,"requiresReauth":true,"isQuotaCooling":false},
+                                {"id":"codex-disabled","displayName":"disabled@example.com","email":"disabled@example.com","accountId":"ws-disabled-004","planType":"free","linkedSiteId":"site-dis","isEnabled":false,"requiresReauth":false,"isQuotaCooling":false}
+                            ]}}
+                            """);
+                    }
+                    else if (ctx.Request.HttpMethod == "POST" && pathAndQuery == "/sync/v1/codex/accounts/codex-ok/lease")
+                    {
+                        await WriteJsonAsync(ctx.Response, 200, """
+                            {"success":true,"data":{"id":"codex-ok","displayName":"alpha@example.com","email":"alpha@example.com","accountId":"ws-alpha-001","planType":"pro","linkedSiteId":"site-alpha","accessToken":"at-e2e-ok","refreshToken":"rt-e2e-ok","idToken":"id-e2e-ok","refreshed":false}}
+                            """);
+                    }
+                    else if (ctx.Request.HttpMethod == "POST" && pathAndQuery == "/sync/v1/codex/accounts/codex-ok/refresh-quota")
+                    {
+                        onQuotaRefresh?.Invoke();
+                        await WriteJsonAsync(ctx.Response, 200, """
+                            {"success":true,"data":{"accountId":"codex-ok","planType":"pro","fiveHourUsedPercent":20.0,"weeklyUsedPercent":38.0,"windows":[{"id":"five-hour","resetLabel":"3h 05m"}],"checkedAt":"2026-12-29T07:01:00Z"}}
+                            """);
+                    }
+                    else if (ctx.Request.HttpMethod == "POST" && pathAndQuery == "/sync/v1/codex/usage-logs")
+                    {
+                        using var doc = JsonDocument.Parse(body);
+                        var keys = doc.RootElement.GetProperty("entries").EnumerateArray()
+                            .Select(e => e.GetProperty("eventKey").GetString() ?? "")
+                            .Where(k => k.Length > 0)
+                            .ToList();
+                        onUsageUpload?.Invoke(keys);
+                        await WriteJsonAsync(ctx.Response, 200, JsonSerializer.Serialize(new
+                        {
+                            success = true,
+                            data = new { inserted = keys.Count, duplicates = 0, skipped = 0 },
+                        }));
+                    }
+                    else
+                    {
+                        await WriteJsonAsync(ctx.Response, 404, """{"success":false,"message":"not found"}""");
+                    }
+                }
+                catch
+                {
+                    try { ctx.Response.StatusCode = 500; ctx.Response.Close(); } catch { }
+                }
+            }
+        });
+
+        return new MockAiToolServer($"http://127.0.0.1:{port}", listener, cts, loop);
+    }
+
+    private static async Task WriteJsonAsync(HttpListenerResponse resp, int statusCode, string json)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes(json);
+        resp.StatusCode = statusCode;
+        resp.ContentType = "application/json; charset=utf-8";
+        resp.ContentLength64 = bytes.Length;
+        await resp.OutputStream.WriteAsync(bytes).ConfigureAwait(false);
+        resp.Close();
+    }
+
+    private sealed class MockAiToolServer(string baseUrl, HttpListener listener, CancellationTokenSource cts, Task loop) : IDisposable
+    {
+        public string BaseUrl { get; } = baseUrl;
+
+        public void Dispose()
+        {
+            try { cts.Cancel(); } catch { }
+            try { listener.Stop(); } catch { }
+            try { listener.Close(); } catch { }
+            try { loop.Wait(TimeSpan.FromSeconds(2)); } catch { }
+            cts.Dispose();
+        }
+    }
+
+    // ---- WPF 排版与 Binding 错误检查辅助（与 EnhancementAppTests 一致）----
+
+    private static readonly PropertyInfo PreviousConstraintProperty =
+        typeof(UIElement).GetProperty("PreviousConstraint", AppTestHost.Private)!;
+
+    private static void CheckViewTexts(FrameworkElement view, string size, string where, List<string> problems)
+    {
+        if (view.ActualWidth <= 700 || view.ActualHeight <= 500)
+            problems.Add($"[{size}/{where}] 页面可用排版空间不足：{view.ActualWidth:0}×{view.ActualHeight:0}");
+
+        foreach (var text in Descendants(view).OfType<TextBlock>())
+        {
+            if (!text.IsVisible || text.ActualWidth <= 0 || text.ActualHeight <= 0) continue;
+            string content = TextOf(text);
+            if (content.Length == 0) continue;
+            CollectClipping(text, view, problems, size, where);
+            if (text.TextWrapping == TextWrapping.NoWrap && text.TextTrimming == TextTrimming.None && IsWiderThanItsBox(text))
+                problems.Add($"[{size}/{where}] 不换行的文字「{content}」放不下，会被裁掉（需要 {WantedWidth(text):0}px，只有 {text.RenderSize.Width:0}px）");
+        }
+    }
+
+    private static void CollectClipping(FrameworkElement element, FrameworkElement scope, List<string> problems, string size, string where)
+    {
+        Rect bounds = BoundsIn(element, scope);
+        for (DependencyObject? current = VisualTreeHelper.GetParent(element); current is not null && current is not ScrollContentPresenter; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is not FrameworkElement ancestor) continue;
+            // VirtualizingPanel 是 ListBox 的垂直滚动视口容器：仍严格检查水平不溢出，但允许列表项滚到垂直视口之外
+            if (ancestor is VirtualizingPanel)
+            {
+                Rect vpBounds = BoundsIn(ancestor, scope);
+                if (bounds.Left < vpBounds.Left - PixelTolerance || bounds.Right > vpBounds.Right + PixelTolerance)
+                {
+                    problems.Add($"[{size}/{where}] 「{TextOrType(element)}」水平伸出了 {ancestor.GetType().Name} 范围（X:{bounds.Left:0.#}–{bounds.Right:0.#} vs {vpBounds.Left:0.#}–{vpBounds.Right:0.#}）");
+                }
+                return;
+            }
+            if (IsSqueezed(ancestor))
+            {
+                problems.Add($"[{size}/{where}] 「{TextOrType(element)}」被裁切：{ancestor.GetType().Name} 需要 {WantedWidth(ancestor):0.#}×{WantedHeight(ancestor):0.#}，实际只拿到 {ancestor.RenderSize.Width:0.#}×{ancestor.RenderSize.Height:0.#}");
+                return;
+            }
+            Rect ancestorBounds = BoundsIn(ancestor, scope);
+            if (bounds.Left < ancestorBounds.Left - PixelTolerance || bounds.Right > ancestorBounds.Right + PixelTolerance
+                || bounds.Top < ancestorBounds.Top - PixelTolerance || bounds.Bottom > ancestorBounds.Bottom + PixelTolerance)
+            {
+                problems.Add($"[{size}/{where}] 「{TextOrType(element)}」伸出了 {ancestor.GetType().Name} 范围（X:{bounds.Left:0.#}–{bounds.Right:0.#} vs {ancestorBounds.Left:0.#}–{ancestorBounds.Right:0.#}, Y:{bounds.Top:0.#}–{bounds.Bottom:0.#} vs {ancestorBounds.Top:0.#}–{ancestorBounds.Bottom:0.#}）");
+                return;
+            }
+            if (ReferenceEquals(ancestor, scope)) break;
+        }
+    }
+
+    private static bool IsWiderThanItsBox(TextBlock text)
+    {
+        double arranged = text.RenderSize.Width;
+        var constraint = (Size?)PreviousConstraintProperty.GetValue(text);
+        text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        bool wider = WantedWidth(text) > arranged + 0.5;
+        if (constraint is { } original) text.Measure(original);
+        else text.InvalidateMeasure();
+        return wider;
+    }
+
+    private static bool IsSqueezed(FrameworkElement element) =>
+        element.RenderSize.Width + 0.5 < WantedWidth(element) || element.RenderSize.Height + 0.5 < WantedHeight(element);
+
+    private static double WantedWidth(FrameworkElement element) => element.DesiredSize.Width - element.Margin.Left - element.Margin.Right;
+    private static double WantedHeight(FrameworkElement element) => element.DesiredSize.Height - element.Margin.Top - element.Margin.Bottom;
+    private static Rect BoundsIn(FrameworkElement element, Visual ancestor) => element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
+    private static string TextOrType(FrameworkElement element) => element is TextBlock tb ? TextOf(tb) : element.GetType().Name;
+
+    private static string TextOf(TextBlock text)
+    {
+        if (text.Text.Length > 0) return text.Text;
+        var sb = new StringBuilder();
+        foreach (var run in text.Inlines.OfType<System.Windows.Documents.Run>()) sb.Append(run.Text);
+        return sb.ToString();
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            yield return child;
+            foreach (var d in Descendants(child)) yield return d;
+        }
+    }
+
+    private sealed class BindingTraceListener : TraceListener
+    {
+        public List<string> Messages { get; } = new();
+        public override void Write(string? message) { }
+        public override void WriteLine(string? message)
+        {
+            if (string.IsNullOrWhiteSpace(message)) return;
+            if (message.Contains("Error:", StringComparison.OrdinalIgnoreCase))
+                Messages.Add(message.Trim());
+        }
+    }
+}

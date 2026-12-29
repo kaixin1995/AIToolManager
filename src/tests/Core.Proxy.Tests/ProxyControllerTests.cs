@@ -480,7 +480,7 @@ public class ProxyControllerTests
         Assert.Null(controller.ActiveRelayPort);
 
         // 模拟规则热重载或用户手动停止后再次启动：应复用同一个中转桥端口
-        controller.Start(Upstream, relayFilters, new[] { "Antigravity\\.exe$", "claude\\.exe$" }, Array.Empty<string>(), autoReconnect: false);
+        controller.Start(Upstream, relayFilters, new[] { "Antigravity\\.exe$", "codex\\.exe$" }, Array.Empty<string>(), autoReconnect: false);
         try
         {
             Assert.Equal(firstPort, controller.ActiveRelayPort);
@@ -589,7 +589,7 @@ public class ProxyControllerTests
             aio, driver,
             isAdministrator: () => true);
 
-        controller.Start(Upstream, relayFilters, new[] { "claude\\.exe$" }, Array.Empty<string>(), autoReconnect: false);
+        controller.Start(Upstream, relayFilters, new[] { "codex\\.exe$" }, Array.Empty<string>(), autoReconnect: false);
         try
         {
             Assert.Equal(ProxyState.Started, controller.State);
@@ -631,16 +631,86 @@ public class ProxyControllerTests
         {
             int initialRelayPort = controller.ActiveRelayPort!.Value;
 
-            controller.ReloadRules(Upstream, relayFilters, new[] { "Antigravity\\.exe$", "claude\\.exe$" }, Array.Empty<string>());
+            controller.ReloadRules(Upstream, relayFilters, new[] { "Antigravity\\.exe$", "codex\\.exe$" }, Array.Empty<string>());
 
             Assert.Equal(ProxyState.Started, controller.State);
             Assert.Equal(initialRelayPort, controller.ActiveRelayPort);
             Assert.Equal(2, aio.InitCount);
-            Assert.Contains(aio.Dials, d => d.Type == AioType.AddName && d.Value == "claude\\.exe$");
+            Assert.Contains(aio.Dials, d => d.Type == AioType.AddName && d.Value == "codex\\.exe$");
         }
         finally
         {
             controller.Stop();
+        }
+    }
+
+    [Fact]
+    public void NetFilterDriverService_DisabledService_AutoEnablesWithoutReinstall()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string tempDir = Path.Combine(Path.GetTempPath(), "agm-nf-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            // 用当前测试程序集 DLL 作为带真实 FileVersion 的替身文件（完全不触碰 System32）
+            string sampleBinary = typeof(ProxyControllerTests).Assembly.Location;
+            string bundled = Path.Combine(tempDir, "bundled.sys");
+            string installed = Path.Combine(tempDir, "installed.sys");
+            File.Copy(sampleBinary, bundled, overwrite: true);
+            File.Copy(sampleBinary, installed, overwrite: true);
+
+            var aio = new MockAio();
+            int enableCalls = 0;
+            var driver = new Core.Proxy.Driver.NetFilterDriverService(
+                bundled,
+                aio,
+                installed,
+                probeServiceStartType: () => System.ServiceProcess.ServiceStartMode.Disabled,
+                enableServiceToDemandStart: () => { enableCalls++; return true; });
+
+            Assert.True(driver.EnsureInstalled());
+            Assert.Equal(1, enableCalls);
+            Assert.Empty(aio.Dials);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void NetFilterDriverService_DisabledService_FallsBackToReinstallWhenDirectEnableFails()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string tempDir = Path.Combine(Path.GetTempPath(), "agm-nf-fallback-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string sampleBinary = typeof(ProxyControllerTests).Assembly.Location;
+            string bundled = Path.Combine(tempDir, "bundled.sys");
+            string installed = Path.Combine(tempDir, "installed.sys");
+            File.Copy(sampleBinary, bundled, overwrite: true);
+            File.Copy(sampleBinary, installed, overwrite: true);
+
+            var aio = new MockAio();
+            int enableCalls = 0;
+            int probeCalls = 0;
+            var driver = new Core.Proxy.Driver.NetFilterDriverService(
+                bundled,
+                aio,
+                installed,
+                probeServiceStartType: () => (++probeCalls == 1)
+                    ? System.ServiceProcess.ServiceStartMode.Disabled
+                    : System.ServiceProcess.ServiceStartMode.Manual,
+                enableServiceToDemandStart: () => { enableCalls++; return false; });
+
+            Assert.True(driver.EnsureInstalled());
+            Assert.Equal(1, enableCalls);
+            Assert.True(probeCalls >= 2);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 }

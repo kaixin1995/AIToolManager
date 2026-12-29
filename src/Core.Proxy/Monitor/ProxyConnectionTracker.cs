@@ -499,17 +499,6 @@ public sealed class ProxyConnectionTracker
         var d = (domain ?? "").ToLowerInvariant();
         var procs = _latestAiProcs;
 
-        if (d.Contains("anthropic.com") || d.Contains("claude.ai") || d.Contains("claude.com") || d.Contains("claudeusercontent.com"))
-        {
-            if (procs?.ClaudeCli.IsRunning == true && procs.ClaudeDesktop.IsRunning == false)
-                return ("Claude", "Claude Code CLI", procs.ClaudeCli.PrimaryPid);
-            if (procs?.ClaudeDesktop.IsRunning == true && procs.ClaudeCli.IsRunning == false)
-                return ("Claude", "Claude Desktop", procs.ClaudeDesktop.PrimaryPid);
-            if (procs?.ClaudeCli.IsRunning == true)
-                return ("Claude", "Claude (CLI/Desktop)", procs.ClaudeCli.PrimaryPid);
-            return ("Claude", "Claude 客户端", 0);
-        }
-
         if (d.Contains("openai.com") || d.Contains("chatgpt.com") || d.Contains("oaistatic.com") || d.Contains("oaiusercontent.com"))
         {
             if (procs?.CodexCli.IsRunning == true && procs.CodexDesktop.IsRunning == false)
@@ -539,8 +528,6 @@ public sealed class ProxyConnectionTracker
             if (procs.AntigravityDesktop.IsRunning) running.Add(("Antigravity", "Antigravity Desktop", procs.AntigravityDesktop.PrimaryPid));
             if (procs.AntigravityIde.IsRunning) running.Add(("Antigravity", "Antigravity IDE", procs.AntigravityIde.PrimaryPid));
             if (procs.AntigravityCli.IsRunning) running.Add(("Antigravity", "agy CLI", procs.AntigravityCli.PrimaryPid));
-            if (procs.ClaudeDesktop.IsRunning) running.Add(("Claude", "Claude Desktop", procs.ClaudeDesktop.PrimaryPid));
-            if (procs.ClaudeCli.IsRunning) running.Add(("Claude", "Claude Code CLI", procs.ClaudeCli.PrimaryPid));
             if (procs.CodexDesktop.IsRunning) running.Add(("Codex", "Codex Desktop", procs.CodexDesktop.PrimaryPid));
             if (procs.CodexCli.IsRunning) running.Add(("Codex", "Codex CLI", procs.CodexCli.PrimaryPid));
 
@@ -735,7 +722,8 @@ public sealed class ProxyConnectionTracker
                     string name;
                     try { name = p.ProcessName; } catch { continue; }
 
-                    if (name.Equals("AntigravityManager", StringComparison.OrdinalIgnoreCase))
+                    if (name.Equals("AIToolManager", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("AntigravityManager", StringComparison.OrdinalIgnoreCase))
                         continue;
 
                     if (name.StartsWith("language_server", StringComparison.OrdinalIgnoreCase))
@@ -767,16 +755,6 @@ public sealed class ProxyConnectionTracker
                             : ("Antigravity", "Antigravity Desktop", exe);
                         continue;
                     }
-                    if (name.Equals("claude", StringComparison.OrdinalIgnoreCase)
-                        || name.Equals("claude-code", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string? exe = null;
-                        try { exe = p.MainModule?.FileName; } catch { }
-                        map[p.Id] = ClientDiscoveryService.IsClaudeDesktopPath(exe)
-                            ? ("Claude", "Claude Desktop", exe)
-                            : ("Claude", "Claude Code CLI", exe);
-                        continue;
-                    }
                     if (name.Equals("codex", StringComparison.OrdinalIgnoreCase)
                         || name.StartsWith("codex-", StringComparison.OrdinalIgnoreCase))
                     {
@@ -798,14 +776,8 @@ public sealed class ProxyConnectionTracker
                     {
                         string? exe = null;
                         try { exe = p.MainModule?.FileName; } catch { }
-                        if (!string.IsNullOrEmpty(exe))
-                        {
-                            if (exe.Contains("OpenAI.Codex", StringComparison.OrdinalIgnoreCase))
-                                map[p.Id] = ("Codex", "Codex Runtime (Node)", exe);
-                            else if (exe.Contains("AnthropicClaude", StringComparison.OrdinalIgnoreCase)
-                                     || exe.Contains("\\Claude\\", StringComparison.OrdinalIgnoreCase))
-                                map[p.Id] = ("Claude", "Claude Runtime (Node)", exe);
-                        }
+                        if (!string.IsNullOrEmpty(exe) && exe.Contains("OpenAI.Codex", StringComparison.OrdinalIgnoreCase))
+                            map[p.Id] = ("Codex", "Codex Runtime (Node)", exe);
                         continue;
                     }
 

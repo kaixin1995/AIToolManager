@@ -22,32 +22,92 @@ internal static class ProgressReader
     private static readonly Regex RegionReason = new(@"\b403\b|region|location|country|not\s+available\s+in\s+your|unsupported", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ConnectionReason = new(@"econnrefused|proxy|tls|handshake|dns|no\s+such\s+host|network", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    /// <summary>把 JSON 文本行解析成的一步会话记录；缺字段的访问结果与 JS 读 undefined 一致。</summary>
-    internal readonly struct TranscriptStep
+    /// <summary>把 JSON 文本行解析成的一步会话记录（仅保留轻量字段，绝不把整行大 JSON 对象留在内存）。</summary>
+    internal sealed class TranscriptStep
     {
-        public TranscriptStep(JsonElement json)
-        {
-            Json = json;
-        }
-
-        public JsonElement Json { get; }
-
-        private bool IsObject => Json.ValueKind == JsonValueKind.Object;
-
-        public string Type => String("type") ?? "";
+        public string Type { get; init; } = "";
 
         /// <summary>步骤序号；缺失时为 NaN（查表永远查不到，与 JS 传 undefined 一样）。</summary>
-        public double StepIndex => Js.Finite(Property("step_index")) ?? double.NaN;
+        public double StepIndex { get; init; } = double.NaN;
 
-        public string? Content => String("content");
+        public JsonNode? StepIndexNode { get; init; }
 
-        public string? CreatedAt => String("created_at");
+        public string? Content { get; init; }
 
-        public JsonElement? ToolCalls => Property("tool_calls") is { ValueKind: JsonValueKind.Array } calls ? calls : null;
+        public string? CreatedAt { get; init; }
 
-        public JsonElement? Property(string name) => IsObject && Json.TryGetProperty(name, out var value) ? value : null;
+        public double InputTokens { get; init; }
 
-        public string? String(string name) => Property(name) is { ValueKind: JsonValueKind.String } value ? value.GetString() : null;
+        public double CacheReadTokens { get; init; }
+
+        public double OutputTokens { get; init; }
+
+        public JsonElement? ToolCalls { get; init; }
+
+        public static TranscriptStep FromJson(JsonElement root, bool compact = false)
+        {
+            if (root.ValueKind != JsonValueKind.Object) return new TranscriptStep();
+
+            string type = GetString(root, "type") ?? "";
+            double stepIndex = double.NaN;
+            JsonNode? stepIndexNode = null;
+            if (root.TryGetProperty("step_index", out var idxEl))
+            {
+                stepIndex = Js.Finite(idxEl) ?? double.NaN;
+                stepIndexNode = JsonSerializer.SerializeToNode(idxEl, Js.Json);
+            }
+
+            string? content = null;
+            if (root.TryGetProperty("content", out var contentEl) && contentEl.ValueKind == JsonValueKind.String)
+            {
+                string raw = contentEl.GetString() ?? "";
+                // GENERIC 仅用于抽取开头时间戳和 1600 字预览；PLANNER_RESPONSE 仅用于判空与 240 字预览；
+                // 截断超大内容可防止单条数 MB 工具输出滞留 LOH。
+                content = type switch
+                {
+                    "GENERIC" when raw.Length > 4096 => raw[..4096],
+                    "PLANNER_RESPONSE" when raw.Length > 512 => raw[..512],
+                    "ERROR_MESSAGE" when compact && raw.Length > 2048 => raw[..2048],
+                    _ => raw,
+                };
+            }
+
+            double inputTokens = 0, cacheReadTokens = 0, outputTokens = 0;
+            JsonElement? toolCalls = null;
+            if (type == "PLANNER_RESPONSE")
+            {
+                inputTokens = PositiveNumber(root, "input_tokens");
+                cacheReadTokens = PositiveNumber(root, "cache_read_tokens");
+                outputTokens = PositiveNumber(root, "output_tokens");
+                if (root.TryGetProperty("tool_calls", out var callsEl) && callsEl.ValueKind == JsonValueKind.Array && callsEl.GetArrayLength() > 0)
+                    toolCalls = callsEl.Clone();
+            }
+
+            return new TranscriptStep
+            {
+                Type = type,
+                StepIndex = stepIndex,
+                StepIndexNode = stepIndexNode,
+                Content = content,
+                CreatedAt = GetString(root, "created_at"),
+                InputTokens = inputTokens,
+                CacheReadTokens = cacheReadTokens,
+                OutputTokens = outputTokens,
+                ToolCalls = toolCalls,
+            };
+        }
+
+        private static string? GetString(JsonElement obj, string name) =>
+            obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+        private static double PositiveNumber(JsonElement obj, string name)
+        {
+            if (!obj.TryGetProperty(name, out var value)) return 0;
+            double number = Js.Finite(value) ?? double.NaN;
+            if (!double.IsFinite(number) && value.ValueKind == JsonValueKind.String)
+                double.TryParse(value.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out number);
+            return double.IsFinite(number) && number > 0 ? number : 0;
+        }
     }
 
     /// <summary>用页面传来的实时执行状态修正最后一轮的状态；对不上时原样返回。</summary>
@@ -329,7 +389,7 @@ internal static class ProgressReader
             phase = "retrying";
             var generationErrors = lastGeneration?.RetryErrors.Where(error => error.Length > 0).ToList() ?? new List<string>();
             retryCount = Math.Max(turnErrorSteps, Math.Max(lastGeneration?.Retries ?? 0, Math.Max(generationErrors.Count, 1)));
-            string? lastStepError = lastStep?.Type == "ERROR_MESSAGE" ? lastStep.GetValueOrDefault().Content : null;
+            string? lastStepError = lastStep?.Type == "ERROR_MESSAGE" ? lastStep.Content : null;
             retryError = FirstTruthy(
             [
                 Node(Prop(live, "errorText")), Node(Prop(live, "genError")), StringNode(lastStepError),

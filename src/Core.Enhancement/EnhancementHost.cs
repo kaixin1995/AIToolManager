@@ -66,7 +66,7 @@ public sealed class EnhancementHostOptions
 
     /// <summary>注入到页面"关于"区块里的项目信息。</summary>
     public string ProjectJson { get; init; } =
-        "{\"name\":\"Antigravity Account Manager\",\"githubUrl\":\"https://github.com/kaixin1995/AntigravityTool\"}";
+        "{\"name\":\"AIToolManager\",\"githubUrl\":\"https://github.com/kaixin1995/AIToolManager\"}";
 
     public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(4);
 
@@ -696,7 +696,8 @@ public sealed class EnhancementHost : IAsyncDisposable
             JsonElement request;
             try
             {
-                request = JsonDocument.Parse(payload).RootElement.Clone();
+                using var doc = JsonDocument.Parse(payload);
+                request = doc.RootElement.Clone();
             }
             catch (JsonException)
             {
@@ -712,9 +713,16 @@ public sealed class EnhancementHost : IAsyncDisposable
                 : await DispatchAsync(request).ConfigureAwait(false);
             try
             {
+                string replyJson = reply.ToJsonString(Json);
+                string expression = string.Concat(
+                    "globalThis.__agyPowertoolsReceive?.(",
+                    requestId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    ",",
+                    replyJson,
+                    ")");
                 await session.Client.SendAsync("Runtime.evaluate", new JsonObject
                 {
-                    ["expression"] = $"globalThis.__agyPowertoolsReceive?.({requestId},{reply.ToJsonString(Json)})",
+                    ["expression"] = expression,
                     ["contextId"] = contextId,
                 }).ConfigureAwait(false);
             }
@@ -888,14 +896,22 @@ public sealed class EnhancementHost : IAsyncDisposable
     private Task<IReadOnlyList<TargetInfo>> ListTargetsAsync(int port, CancellationToken ct) =>
         _options.ListTargets?.Invoke(port, ct) ?? ListTargetsHttpAsync(port, ct);
 
+    /// <summary>复用的本机回环直连 HttpClient：避免每 4 秒轮询新建并释放 HttpClientHandler。</summary>
+    private static readonly HttpClient LoopbackHttpClient = new(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        UseCookies = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
+
     private static async Task<IReadOnlyList<TargetInfo>> ListTargetsHttpAsync(int port, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
-        // 回环地址必须直连：用户开了系统代理时，默认的 HttpClient 可能把本机请求也送进代理。
-        using var handler = new HttpClientHandler { UseProxy = false };
-        using var client = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
-        using var response = await client.GetAsync(new Uri($"http://127.0.0.1:{port}/json/list"), timeout.Token).ConfigureAwait(false);
+        using var response = await LoopbackHttpClient.GetAsync(new Uri($"http://127.0.0.1:{port}/json/list"), timeout.Token).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode) throw new InvalidOperationException($"调试接口返回异常 ({(int)response.StatusCode})");
         await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
         using var document = await JsonDocument.ParseAsync(stream, cancellationToken: timeout.Token).ConfigureAwait(false);

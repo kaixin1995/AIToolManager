@@ -15,9 +15,8 @@ public static class AiTelemetryClassifier
 
         var d = domainOrHost.Trim().ToLowerInvariant();
 
-        // Statsig / A/B 特性开关与风控设备指纹上报（Claude & OpenAI / Codex）
-        if (d.Contains("statsig.anthropic.com", StringComparison.Ordinal)
-            || d.Contains("statsigapi.net", StringComparison.Ordinal)
+        // Statsig / A/B 特性开关与风控设备指纹上报（OpenAI / Codex 等）
+        if (d.Contains("statsigapi.net", StringComparison.Ordinal)
             || d.Contains("featuregates.org", StringComparison.Ordinal)
             || d.Equals("ab.chatgpt.com", StringComparison.Ordinal)
             || d.EndsWith(".ab.chatgpt.com", StringComparison.Ordinal))
@@ -25,7 +24,7 @@ public static class AiTelemetryClassifier
             return new TelemetryMatch(true, "遥测", "Statsig 特性开关与客户端环境指纹上报");
         }
 
-        // Datadog 运行日志遥测（Claude Code CLI / Codex / 桌面端）
+        // Datadog 运行日志遥测（Codex / 桌面端）
         if (d.Contains("datadoghq.com", StringComparison.Ordinal)
             || d.Contains("datadoghq.eu", StringComparison.Ordinal))
         {

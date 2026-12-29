@@ -1,16 +1,22 @@
-# Antigravity Account Manager
+# AIToolManager
 
 <p align="left">
   <img src="https://img.shields.io/badge/.NET-8.0%20WPF-512BD4?logo=dotnet" alt=".NET 8 WPF"/>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?logo=windows" alt="Windows x64"/>
   <img src="https://img.shields.io/badge/Driver-netfilter2%20(WFP)-10B981" alt="netfilter2"/>
   <img src="https://img.shields.io/badge/License-GPLv3%20%2F%20CC%20BY--NC--SA%204.0-F59E0B" alt="License"/>
-  <a href="https://github.com/kaixin1995/AntigravityTool/releases"><img src="https://img.shields.io/github/v/release/kaixin1995/AntigravityTool?label=Release&color=6355E8" alt="GitHub Release"/></a>
+  <a href="https://github.com/kaixin1995/AIToolManager/releases"><img src="https://img.shields.io/github/v/release/kaixin1995/AIToolManager?label=Release&color=6355E8" alt="GitHub Release"/></a>
 </p>
 
-专为 **Google Antigravity**（Desktop 桌面版 / IDE / `agy` CLI）打造的 Windows 原生 `.NET 8 WPF` 桌面工作台，将 **「多账号 5H & 周配额监控 + 新老模型套餐代际识别 + 一键全端无感切号」**、**「基于 `netfilter2` 内核驱动的指定进程透明代理（原生兼容 SOCKS5 / HTTP 上游 & 免 UDP 的 TCP/DoH DNS 中转）」** 与 **「精简自主维护的 Antigravity 界面增强 & 分账号用量/流量统计」** 合二为一：提供全量中文汉化、400ms 高频多会话独立 `tok/s`、输入框内联 Gemini 5H & 周限额进度条、360° 仅外边框工作流光、左侧运行中任务高亮，以及默认 30 天可配置留存的日志、分账号流量与用量费用看板。
+面向 Windows 的原生 `.NET 8 WPF` **多 AI 桌面客户端统一工作台**（支持 Google Antigravity Desktop / IDE / `agy` CLI、OpenAI Codex Desktop / CLI 及任意自定义 AI 工具），将以下四大能力合二为一：
 
-> 📦 **一键下载**：前往 [GitHub Releases](https://github.com/kaixin1995/AntigravityTool/releases) 获取最新 Windows x64 独立安装包。
+- **本地多账号监控与全端切号（完全独立可用）**：Google Antigravity 5H & 周配额实时监控、新老模型套餐代际识别、一账号一独立设备指纹与一键全端切号；
+- **内核级指定进程透明代理（完全独立可用）**：基于 `netfilter2` 驱动按进程精准分流（支持 Antigravity / Codex / 自定义多品牌快速启动），原生兼容 SOCKS5 / HTTP 上游与免 UDP 的 TCP/DoH DNS 中转；
+- **精简自主维护的 Antigravity 增强与本地用量统计（完全独立可用）**：全量中文汉化、400ms 高频多会话独立 `tok/s`、输入框内联 Gemini 5H & 周限额条、360° 仅外边框工作流光、左侧运行中任务高亮，以及默认 30 天可配置留存的运行日志、分账号流量与费用看板；
+- **AI-Tool 安全云端联动（可选增强，默认关闭）**：若你自建了 AI-Tool 服务端，可按需开启 HTTPS + HMAC-SHA256 + Nonce 防重放安全联动，扩展 **Antigravity (AI-Tool)**（独立设备指纹防关联 + 老号原指纹保护 + 桌面独占自动停用代理池防双 IP 撞车 + 用量回传）与 **Codex (AI-Tool)**（纯官方 `~/.codex/auth.json` 直连切号 + 本地轮换回推防互踩 + 会话日志幂等回传）。**未部署或未开启 AI-Tool 时，所有本地功能 100% 独立正常运行，无任何限制。**
+
+> 📦 **一键下载**：前往 [GitHub Releases](https://github.com/kaixin1995/AIToolManager/releases) 获取最新 Windows x64 独立安装包。
+> 🔗 **源码仓库**：`https://github.com/kaixin1995/AIToolManager.git`
 
 ---
 
@@ -23,6 +29,7 @@
   - [第一步：配置代理与网络（进程代理页）](#第一步配置代理与网络进程代理页)
   - [第二步：添加账号、区分新老套餐与一键切号（账号管理页）](#第二步添加账号区分新老套餐与一键切号账号管理页)
   - [第三步：日常监控、最优推荐与快速启动（仪表盘与系统设置）](#第三步日常监控最优推荐与快速启动仪表盘与系统设置)
+- [可选增强：AI-Tool 安全云端联动（非必须）](#可选增强ai-tool-安全云端联动非必须)
 - [Antigravity 增强与用量费用统计](#antigravity-增强与用量费用统计)
 - [从源码构建与发布](#从源码构建与发布)
 - [常见问题排查（FAQ）](#常见问题排查faq)
@@ -76,7 +83,7 @@
 
 ## 三步上手：保姆级图文操作指南
 
-> **运行前提**：双击 `AntigravityManager.exe` 启动时，请在 Windows UAC 弹窗中点击 **「是」**（安装 `netfilter2` 内核驱动与拦截进程流量必须具备管理员权限，程序已内置自动提权）。
+> **运行前提**：双击 `AIToolManager.exe` 启动时，请在 Windows UAC 弹窗中点击 **「是」**（安装 `netfilter2` 内核驱动与拦截进程流量必须具备管理员权限，程序已内置自动提权）。
 
 ---
 
@@ -176,6 +183,24 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 
 ---
 
+## 可选增强：AI-Tool 安全云端联动（非必须）
+
+> **重要说明**：AI-Tool 联动完全是**可选增强模块**（默认关闭，不预置任何服务器地址）。如果你没有部署 AI-Tool，只需保持默认关闭即可，本地账号管理、进程代理、多品牌快速启动与 Antigravity 增强全部 100% 独立可用。
+
+如果你同时运行了自建 AI-Tool 服务端，可在 **「系统设置 → AI-Tool 安全联动」** 中按需填入自己的服务地址与专用同步令牌（`atsync_...`，本机以 Windows DPAPI 加密保存）：
+
+- **安全传输与防重放**：公网地址强制校验 HTTPS，每次请求均执行 `Bearer 哈希 + HMAC-SHA256 全请求体签名 + ±5 分钟时间窗 + 一次性 Nonce` 校验。
+- **Antigravity (AI-Tool) 云端切号与防封号隔离**：
+  - **一账号一固定独立指纹**：每个云端 Google 账号绑定全局唯一 4 元组设备指纹（`machineId` / `macMachineId` / `devDeviceId` / `sqmId`），绝不跨号共用；支持一键同步保留本机老号原指纹，避免老号换指纹触发风控；
+  - **桌面独占防双开撞车**：默认开启「桌面独占」，切号时原子停用 AI-Tool 代理池调度并锁定手动停用状态，杜绝服务端 IP 与本机桌面 IP 同号并发；
+  - **本机用量自动回传**：切号后本机产生的 Antigravity 对话记录增量、幂等回传 AI-Tool 统计看板。
+- **Codex (AI-Tool) 纯官方直连切号**：
+  - 自动守护 `~/.codex/config.toml` 纯官方配置，原子写入 `~/.codex/auth.json` 并按需重启 Codex Desktop；
+  - 后台监测本地 Codex 主动触发的 OAuth Token 轮换并带乐观锁安全回推 AI-Tool（遇 409 冲突自动拉取服务端权威最新版），杜绝两端 refresh_token 互踩；
+  - 增量扫描 `~/.codex/sessions` 官方记录与失败 turn，幂等回传 AI-Tool 原有 Codex 分析看板。
+
+---
+
 ## Antigravity 增强与用量费用统计
 
 增强功能将精简自研的界面脚本通过本机调试端口注入 Antigravity 桌面版，不修改任何客户端安装文件，彻底移除了杂七杂八的冗余功能，只保留高频实用体验，并将全部统计看板与分账号明细收归本程序管理。
@@ -207,13 +232,13 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 ### 自主维护与 AI 接管适配
 
 增强脚本现已彻底脱离上游，作为本软件**完全独立的可定制模块**维护：
-- **秒级热覆盖调试（免编译 C#）**：把修改后的脚本放到 `%APPDATA%\AntigravityAccountManager\enhancement\scripts-override\`（或在增强页点「热覆盖目录」），点击右上角 **「重新注入」** 即可 2 秒在当前 Antigravity 窗口生效；改坏点 **「恢复内置」** 立即回滚；
+- **秒级热覆盖调试（免编译 C#）**：把修改后的脚本放到 `%APPDATA%\AIToolManager\enhancement\scripts-override\`（或在增强页点「热覆盖目录」），点击右上角 **「重新注入」** 即可 2 秒在当前 Antigravity 窗口生效；改坏点 **「恢复内置」** 立即回滚；
 - **一键诊断与 AI 维护工具链**：仓库内置 [`scripts/adapt-antigravity.ps1`](scripts/adapt-antigravity.ps1)（支持 `-Check -WithStandIn` 无重启替身演练、`-Diagnose` 抓取 `/main.js` 逐条体检绑定特征、`-HotDeploy` 秒级热部署）以及 AI 专属维护技能 [`.agent/skills/maintain-enhancement/SKILL.md`](.agent/skills/maintain-enhancement/SKILL.md)。后续 Antigravity 升级或想自定义插件功能时，直接交给 AI 闭环维护即可。
 
 ### 需要知道的
 
 - **参考费用不是账单**：按官方 API 单价在本地估算，只用来横向比较用量，订阅套餐实际不按这个计费。
-- **统计全部在本机完成**：仅读取本机 Antigravity 会话记录，绝不上传任何对话或账号信息。
+- **统计默认全部在本机完成**：未开启可选的 AI-Tool 云端联动时，仅读取本机客户端会话记录，绝不上传任何对话或账号信息；即便开启联动，也仅向你自行配置的私有 AI-Tool 地址上报脱敏 Token/耗时统计，且绝不包含对话正文。
 - **Antigravity 升级适配**：如遇官方客户端大版本升级导致绑定不兼容，增强页会明确提示且不影响账号与代理功能，直接让 AI 执行 `adapt-antigravity.ps1 -Diagnose` 与替身演练即可快速完成适配。
 
 ---
@@ -234,20 +259,26 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 
 ```powershell
 # 1. 编译 Release 版本
-dotnet build src\AntigravityManager.sln -c Release
-# 编译产物：src\AntigravityManager\bin\Release\net8.0-windows\AntigravityManager.exe
+dotnet build src\AIToolManager.sln -c Release
+# 编译产物：src\AIToolManager\bin\Release\net8.0-windows\AIToolManager.exe
 
-# 2. 运行全量自动化单元测试（共 266 项 xUnit 用例；其中 AntigravityManager.Tests 会在屏幕外
+# 2. 运行全量自动化单元测试（其中 AIToolManager.Tests 会在屏幕外
 #    真实显示一次主窗口来量排版，所以需要有桌面会话，不能在无桌面的环境里跑）
-dotnet test src\AntigravityManager.sln -c Release --no-build
+dotnet test src\AIToolManager.sln -c Release --no-build
 
 # 3. 发布为独立单文件可执行程序（无需目标机器安装 .NET 运行时）
-dotnet publish src\AntigravityManager\AntigravityManager.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
+dotnet publish src\AIToolManager\AIToolManager.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
 ```
 
 ---
 
 ## 常见问题排查（FAQ）
+
+<details>
+<summary><b>Q0：我没有部署 AI-Tool 服务端，可以正常使用 AIToolManager 吗？</b></summary>
+
+完全可以！AI-Tool 联动只是**默认关闭的可选增强功能**。不配置 AI-Tool 时，本地 Antigravity 多账号管理与一键全端切号、多品牌内核级进程透明代理（含 Antigravity / Codex / 自定义程序）、Antigravity 界面增强与本地用量费用统计全部 100% 独立正常运行。
+</details>
 
 <details>
 <summary><b>Q1：打开 Antigravity 提示 <code>dial tcp: lookup oauth2.googleapis.com: no such host</code> 怎么办？</b></summary>
@@ -268,8 +299,8 @@ dotnet publish src\AntigravityManager\AntigravityManager.csproj -c Release -r wi
 <details>
 <summary><b>Q3：账号数据与配置文件保存在哪里？如何开启便携模式（Portable Mode）？</b></summary>
 
-- **默认路径**：`%APPDATA%\AntigravityAccountManager`（内含 `config.json`、`accounts/` 账号库、`logs/` 运行日志）；
-- **便携模式**：在 `AntigravityManager.exe` 同级目录下新建一个名为 `portable.flag` 的空白文件并重启软件，所有配置与账号数据将自动保存在程序同级的 `data/` 文件夹内，方便放入 U 盘或随目录迁移。
+- **默认路径**：`%APPDATA%\AIToolManager`（内含 `config.json`、`accounts/` 账号库、`logs/` 运行日志；首次从旧版 `AntigravityAccountManager` 升级时自动无损平滑迁移）；
+- **便携模式**：在 `AIToolManager.exe` 同级目录下新建一个名为 `portable.flag` 的空白文件并重启软件，所有配置与账号数据将自动保存在程序同级的 `data/` 文件夹内，方便放入 U 盘或随目录迁移。
 </details>
 
 <details>
@@ -285,17 +316,20 @@ dotnet publish src\AntigravityManager\AntigravityManager.csproj -c Release -r wi
 ## 项目结构
 
 ```text
-AntigravityTool/
+AIToolManager/
 ├── docs/
 │   └── images/               # README 全界面脱敏预览截图
+├── scripts/
+│   └── adapt-antigravity.ps1 # Antigravity 增强脚本一键诊断与热覆盖调试工具
 ├── src/
-│   ├── AntigravityManager/   # WPF 主程序（深浅双主题、仪表盘、账号管理、进程代理、Antigravity 增强、用量与费用、运行日志、系统设置、托盘与守卫弹窗）
-│   ├── Core.Accounts/        # 账号领域层（OAuth 授权管线、v1internal 双池配额刷新、新老套餐代际分析引擎、全端无感切号与设备指纹）
+│   ├── AIToolManager.sln
+│   ├── AIToolManager/        # WPF 主程序（深浅双主题、仪表盘、账号管理、可选 AI-Tool 云端联动、进程代理、Antigravity 增强、用量与费用、运行日志、系统设置、托盘与守卫弹窗）
+│   ├── Core.Accounts/        # 账号领域层（OAuth 授权管线、v1internal 双池配额刷新、新老套餐代际分析、全端切号与设备指纹、可选 AiToolSync 同步与日志采集）
 │   ├── Core.Proxy/           # 进程代理层（aio_* P/Invoke、netfilter2 驱动服务、LocalSocks5RelayBridge 本地中转桥、DnsTcpResolver TCP/DoH 解析器、看门狗黑洞自愈状态机、按账号流量历史与实时统计）
-│   ├── Core.Common/          # 公共基础层（三端客户端自动发现与缓存、配置原子读写、Protobuf 编解码、按天数滚动清理的结构化日志）
+│   ├── Core.Common/          # 公共基础层（多端客户端自动发现、配置原子读写、老目录平滑迁移、Protobuf 编解码、按天数滚动清理的结构化日志）
 │   ├── Core.Enhancement/     # Antigravity 增强层（自研精简界面脚本与热覆盖、调试端口注入宿主、本地会话统计引擎、API 单价与额度容量估算）
 │   ├── assets/bin/           # Netch v1.9.7 原生二进制放置目录（Redirector.bin / nfapi.dll / nfdriver.sys，不入库）
-│   └── tests/                # xUnit 自动化单元测试套件（共 266 个用例；覆盖账号、代理、留存清理、增强、6 档 DPI 全子页排版与无重启替身演练）
+│   └── tests/                # xUnit 自动化单元测试套件（共 331 个用例；覆盖账号、代理、AI-Tool 联动、平滑迁移、增强、6 档 DPI 全子页排版与无重启替身演练）
 └── README.md
 ```
 
@@ -306,4 +340,4 @@ AntigravityTool/
 - **Netch 原生组件（GPLv3）**：进程代理所使用的 `Redirector.bin`、`nfapi.dll`、`nfdriver.sys` 来自 [netchx/netch](https://github.com/netchx/netch)（遵循 **GPLv3** 协议）。分发本软件或其衍生版本时，必须以 GPLv3 兼容方式开源并提供显著的来源声明。
 - **Antigravity-Manager 参考设计（CC BY-NC-SA 4.0）**：账号管理与切号逻辑参考自 [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager)（遵循 `CC BY-NC-SA 4.0` 署名-非商业性使用-相同方式共享协议），**严禁将本项目用于任何闭源分发或商业售卖用途**。
 - **agy-powertools 参考实现（MIT）**：「Antigravity 增强」早期参考了 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（遵循 **MIT** 协议），现已独立裁剪与二次开发，原许可证全文保留于 [`src/Core.Enhancement/Injection/LICENSE-agy-powertools.txt`](src/Core.Enhancement/Injection/LICENSE-agy-powertools.txt)。
-- **隐私与免责声明**：本工具仅供个人学习与管理自有 Google Antigravity 账号使用。所有 OAuth Token、配额快照与设备指纹均保存在用户本地计算机磁盘，绝不上传至任何第三方服务器。
+- **隐私与免责声明**：本工具仅供个人学习与管理自有 AI 客户端账号使用。未启用可选的 AI-Tool 联动时，所有 OAuth Token、配额快照与设备指纹均仅保存在用户本地计算机磁盘，绝不上传至任何第三方服务器；启用联动时也仅与用户自行配置的私有 AI-Tool 地址加密通信。

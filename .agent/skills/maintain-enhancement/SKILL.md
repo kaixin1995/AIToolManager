@@ -5,7 +5,7 @@ description: 维护、升级适配与自定义开发本项目内置的 Antigravi
 
 # Antigravity 增强插件自主维护与定制技能
 
-本项目的「Antigravity 增强」模块是**完全自有、可自由裁剪和二次开发**的内嵌功能（最初借鉴 `WhiteBr1ck/agy-powertools`，MIT 许可，已深度融合进 `Antigravity Account Manager`）。
+本项目的「Antigravity 增强」模块是**完全自有、可自由裁剪和二次开发**的内嵌功能（最初借鉴 `WhiteBr1ck/agy-powertools`，MIT 许可，已深度融合进 `AIToolManager`）。
 
 你不需要把维护权交给上游，也不必受限于“和上游一模一样”。本技能指导你如何高效地：
 1. **在 Antigravity 升级后快速诊断并自主适配**；
@@ -24,18 +24,18 @@ description: 维护、升级适配与自定义开发本项目内置的 Antigravi
 | `src/Core.Enhancement/Injection/native-ui.js` | 纯原生 React 增强界面层（内置 `AgyPopover` / `AgyTriggerButton` / `AgyCollapsible`，不依赖客户端混淆 UI 组件）：圆环、实时 `tok/s` 速度、底栏 Gemini 限额胶囊、360° 流光、左侧运行中任务高亮 | 增删改输入框周边控件、流光样式或弹层细节 |
 | `src/Core.Enhancement/Injection/InjectionBundle.cs` | 将精简后的 8 个脚本按两级解耦架构（汉化独立前置 + 核心 UI）拼接，并支持 `scripts-override/` 热覆盖目录 | 修改了版本号 `Version` 或增删了脚本文件时 |
 | `src/Core.Enhancement/Rpc/EnhancementRpcDispatcher.cs` | C# 宿主侧 RPC 应答（会话状态、看板、单价、额度估算等） | 新增前端需要调用的本地 C# 能力时 |
-| `src/AntigravityManager/ViewModels/EnhancementViewModel.cs` & `Views/EnhancementView.xaml` | WPF 桌面端「Antigravity 增强」设置与状态页 | 新增可开关的自定义功能时同步加上桌面端开关 |
+| `src/AIToolManager/ViewModels/EnhancementViewModel.cs` & `Views/EnhancementView.xaml` | WPF 桌面端「Antigravity 增强」设置与状态页 | 新增可开关的自定义功能时同步加上桌面端开关 |
 
 > **关键约束**：
 > - `InjectionBundle.Version` 必须与 `native-client.js`、`native-ui.js` 中的 `const version = '...'` 保持一致（`InjectionBundleTests` 会自动校验）。
 > - 修改脚本后必须保持 **LF 换行**（目录已有 `.gitattributes` 约束）。
-> - 修改 WPF 界面时必须保持窗口最小尺寸 `1040×680` 且 100%–225% DPI 排版测试通过（`dotnet test src\tests\AntigravityManager.Tests`）。
+> - 修改 WPF 界面时必须保持窗口最小尺寸 `1040×680` 且 100%–225% DPI 排版测试通过（`dotnet test src\tests\AIToolManager.Tests`）。
 
 ---
 
 ## 二、秒级热调试闭环（免重新编译 C#，免重启 Antigravity）
 
-软件支持运行时热覆盖目录：`%APPDATA%\AntigravityAccountManager\enhancement\scripts-override\`。
+软件支持运行时热覆盖目录：`%APPDATA%\AIToolManager\enhancement\scripts-override\`。
 
 开发或适配脚本时的最快迭代循环：
 1. 直接编辑仓库内的 `src/Core.Enhancement/Injection/<脚本文件>`；
@@ -78,7 +78,7 @@ description: 维护、升级适配与自定义开发本项目内置的 Antigravi
    ```
 5. **收尾提交**：
    - 更新 `src/Core.Enhancement/Injection/README.md` 中的实测版本记录；
-   - 跑全量测试 `dotnet test src\AntigravityManager.sln -c Release`；
+   - 跑全量测试 `dotnet test src\AIToolManager.sln -c Release`；
    - 清理 `.local/` 中含隐私的临时截图（`.local/` 已 gitignore，绝不入库）。
 
 ---
@@ -98,4 +98,4 @@ description: 维护、升级适配与自定义开发本项目内置的 Antigravi
 3. **验证原则**：
    - 每次改动脚本必跑 `dotnet test src\tests\Core.Enhancement.Tests -c Release`（自动做 `node --check` 语法检查）；
    - 每次改动 C# 缓存/看板接口必测**连续调用三次**（防止 JSON 节点父引用复写崩溃）；
-   - 每次改动 WPF 界面必跑 `dotnet test src\tests\AntigravityManager.Tests -c Release`（覆盖 100%–225% 缩放与 `1040×680` 最小窗口排版）。
+   - 每次改动 WPF 界面必跑 `dotnet test src\tests\AIToolManager.Tests -c Release`（覆盖 100%–225% 缩放与 `1040×680` 最小窗口排版）。

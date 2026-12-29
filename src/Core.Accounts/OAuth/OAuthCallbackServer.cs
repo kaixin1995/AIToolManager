@@ -102,7 +102,7 @@ public sealed class OAuthCallbackServer : IDisposable
 
                 Completion.TrySetResult((code, state, null));
                 await WriteResponseAsync(stream, 200, "OK",
-                    "<h2>授权成功</h2><p>凭据已回传到 Antigravity Account Manager，可以关闭此页面。</p>", ct);
+                    "<h2>授权成功</h2><p>凭据已回传到 AIToolManager，可以关闭此页面。</p>", ct);
             }
             catch (Exception ex)
             {
@@ -114,7 +114,7 @@ public sealed class OAuthCallbackServer : IDisposable
     private static async Task WriteResponseAsync(NetworkStream stream, int status, string reason, string html, CancellationToken ct)
     {
         var body = Encoding.UTF8.GetBytes(
-            $"<!doctype html><html><head><meta charset='utf-8'><title>Antigravity Account Manager</title></head><body style='font-family:system-ui;background:#0f1117;color:#e5e7eb;display:grid;place-items:center;height:90vh;margin:0'><div style='text-align:center'>{html}</div></body></html>");
+            $"<!doctype html><html><head><meta charset='utf-8'><title>AIToolManager</title></head><body style='font-family:system-ui;background:#0f1117;color:#e5e7eb;display:grid;place-items:center;height:90vh;margin:0'><div style='text-align:center'>{html}</div></body></html>");
         var header = Encoding.ASCII.GetBytes(
             $"HTTP/1.1 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
         await stream.WriteAsync(header, ct);

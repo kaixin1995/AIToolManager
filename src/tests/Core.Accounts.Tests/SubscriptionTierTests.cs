@@ -302,6 +302,7 @@ public class QuotaAndSwitchingRegressionTests : IDisposable
     [Fact]
     public void ProcessKiller_ExcludesManagerItself()
     {
+        Assert.True(Core.Accounts.Switching.ProcessKiller.IsManagerProcess("AIToolManager"));
         Assert.True(Core.Accounts.Switching.ProcessKiller.IsManagerProcess("AntigravityManager"));
         Assert.True(Core.Accounts.Switching.ProcessKiller.IsManagerProcess("antigravity-tools"));
         Assert.False(Core.Accounts.Switching.ProcessKiller.IsManagerProcess("Antigravity"));
@@ -317,7 +318,7 @@ public class QuotaAndSwitchingRegressionTests : IDisposable
     {
         var snap = new List<Core.Accounts.Switching.ProcessKiller.ProcessNode>
         {
-            new(100, 1, "AntigravityManager", @"D:\Tools\AntigravityManager.exe"),
+            new(100, 1, "AIToolManager", @"D:\Tools\AIToolManager.exe"),
             // IDE 主进程 -> 中间 helper -> language_server + agy 子进程
             new(200, 1, "Antigravity IDE", @"C:\Apps\Antigravity IDE\Antigravity IDE.exe"),
             new(201, 200, "Antigravity IDE", @"C:\Apps\Antigravity IDE\Antigravity IDE.exe"), // renderer

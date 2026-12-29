@@ -1,14 +1,28 @@
 namespace Core.Common.Utils;
 
 /// <summary>
-/// 应用路径解析：默认 %APPDATA%\AntigravityAccountManager，
-/// 支持便携模式（exe 同目录存在 portable.flag 时使用 .\data）。
+/// 应用路径解析：默认 %APPDATA%\AIToolManager，
+/// 支持便携模式（exe 同目录存在 portable.flag 时使用 .\data），并在首次升级启动时从旧目录
+/// %APPDATA%\AntigravityAccountManager 无损平滑迁移账号、配置、指纹与日志。
 /// </summary>
 public static class AppPaths
 {
+    public const string AppFolderName = "AIToolManager";
+    public const string LegacyAppFolderName = "AntigravityAccountManager";
+    private const string LegacyMigrationMarker = ".migrated-from-legacy";
+
     private static string? _override;
 
     public static void OverrideDataDirectory(string path) => _override = path;
+
+    public static string LegacyDataDirectory
+    {
+        get
+        {
+            var appdata = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return Path.Combine(appdata, LegacyAppFolderName);
+        }
+    }
 
     public static string DataDirectory
     {
@@ -19,11 +33,11 @@ public static class AppPaths
             if (File.Exists(portableFlag))
                 return Path.Combine(AppBaseDirectory, "data");
             var appdata = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            return Path.Combine(appdata, "AntigravityAccountManager");
+            return Path.Combine(appdata, AppFolderName);
         }
     }
 
-    /// <summary>当前可执行文件完整路径（例如 D:\Tools\AntigravityManager.exe）；非 .exe 宿主时为 null。</summary>
+    /// <summary>当前可执行文件完整路径（例如 D:\Tools\AIToolManager.exe）；非 .exe 宿主时为 null。</summary>
     public static string? ExecutablePath
     {
         get
@@ -92,8 +106,68 @@ public static class AppPaths
 
     public static void EnsureAll()
     {
+        // 仅在非测试覆写且非便携模式下执行一次从旧数据目录的无损平滑迁移
+        if (string.IsNullOrEmpty(_override) && !File.Exists(Path.Combine(AppBaseDirectory, "portable.flag")))
+        {
+            TryMigrateLegacyDataDirectory(LegacyDataDirectory, DataDirectory);
+        }
         Directory.CreateDirectory(DataDirectory);
         Directory.CreateDirectory(AccountsDirectory);
         Directory.CreateDirectory(LogsDirectory);
+    }
+
+    /// <summary>
+    /// 首次从 AntigravityAccountManager 升级至 AIToolManager 时，将旧目录中的配置、DPAPI 令牌、本地账号、
+    /// 设备指纹基线、切号时间线、用量游标与增强数据无损复制到新目录（绝不删除旧目录，保留天然备份）。
+    /// </summary>
+    public static bool TryMigrateLegacyDataDirectory(string legacyDir, string targetDir)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(legacyDir) || string.IsNullOrWhiteSpace(targetDir)) return false;
+            if (string.Equals(Path.GetFullPath(legacyDir).TrimEnd('\\'), Path.GetFullPath(targetDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!Directory.Exists(legacyDir)) return false;
+
+            string markerPath = Path.Combine(targetDir, LegacyMigrationMarker);
+            if (File.Exists(markerPath)) return false;
+
+            // 若目标目录已存在有效数据（config.json 或 accounts.json），不覆盖现有状态
+            if (File.Exists(Path.Combine(targetDir, "config.json"))
+                || File.Exists(Path.Combine(targetDir, "accounts.json")))
+                return false;
+
+            // 仅当旧目录确实包含有效用户数据时才迁移
+            if (!File.Exists(Path.Combine(legacyDir, "config.json"))
+                && !File.Exists(Path.Combine(legacyDir, "accounts.json"))
+                && !Directory.Exists(Path.Combine(legacyDir, "accounts")))
+                return false;
+
+            Directory.CreateDirectory(targetDir);
+            CopyDirectoryRecursiveNoOverwrite(legacyDir, targetDir);
+            File.WriteAllText(markerPath, DateTimeOffset.UtcNow.ToString("O"));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void CopyDirectoryRecursiveNoOverwrite(string sourceDir, string destDir)
+    {
+        Directory.CreateDirectory(destDir);
+        foreach (string file in Directory.EnumerateFiles(sourceDir))
+        {
+            string name = Path.GetFileName(file);
+            string dest = Path.Combine(destDir, name);
+            if (File.Exists(dest)) continue;
+            try { File.Copy(file, dest, overwrite: false); } catch { /* 跳过被占用日志等临时文件 */ }
+        }
+        foreach (string subDir in Directory.EnumerateDirectories(sourceDir))
+        {
+            string name = Path.GetFileName(subDir);
+            CopyDirectoryRecursiveNoOverwrite(subDir, Path.Combine(destDir, name));
+        }
     }
 }

@@ -39,7 +39,7 @@ $LocalDir = Join-Path $RepoRoot ".local"
 
 if ([string]::IsNullOrWhiteSpace($OverrideDir)) {
     $appData = [Environment]::GetFolderPath('ApplicationData')
-    $OverrideDir = Join-Path $appData "AntigravityAccountManager\enhancement\scripts-override"
+    $OverrideDir = Join-Path $appData "AIToolManager\enhancement\scripts-override"
 }
 
 $AllScripts = @(
@@ -110,7 +110,7 @@ if ($HotDeploy) {
         $copied++
     }
     Write-Host "[HotDeploy] 已将 $copied 个脚本部署到热覆盖目录（LF）：$OverrideDir" -ForegroundColor Green
-    Write-Host "            下一步：在 Antigravity Account Manager「Antigravity 增强」页点击右上角「重新注入」即可 2 秒生效。" -ForegroundColor Cyan
+    Write-Host "            下一步：在 AIToolManager「Antigravity 增强」页点击右上角「重新注入」即可 2 秒生效。" -ForegroundColor Cyan
 }
 
 if ($ClearHotDeploy) {

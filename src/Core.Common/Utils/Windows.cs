@@ -19,17 +19,36 @@ public static class AdminCheck
     }
 }
 
-/// <summary>命名互斥体单实例（对齐 netch SingleInstanceService 语义）。</summary>
+/// <summary>命名互斥体单实例（对齐 netch SingleInstanceService 语义，同时防与旧版 AntigravityManager 并发抢占内核驱动）。</summary>
 public sealed class SingleInstance : IDisposable
 {
+    public const string DefaultMutexName = @"Global\AIToolManager";
+    public const string LegacyMutexName = @"Global\AntigravityAccountManager";
+
     private Mutex? _mutex;
     private bool _owned;
 
-    /// <summary>尝试成为首个实例。返回 false 表示已有实例在运行。</summary>
-    public bool TryAcquire(string name = @"Global\AntigravityAccountManager")
+    /// <summary>尝试成为首个实例。返回 false 表示已有实例（含旧版 AntigravityManager）在运行。</summary>
+    public bool TryAcquire(string name = DefaultMutexName)
     {
         try
         {
+            if (string.Equals(name, DefaultMutexName, StringComparison.Ordinal))
+            {
+                try
+                {
+                    if (Mutex.TryOpenExisting(LegacyMutexName, out var legacy))
+                    {
+                        legacy.Dispose();
+                        return false;
+                    }
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    return false;
+                }
+            }
+
             _mutex = new Mutex(initiallyOwned: true, name, out var createdNew);
             if (createdNew)
             {

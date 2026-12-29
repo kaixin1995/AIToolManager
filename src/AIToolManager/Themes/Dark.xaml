@@ -1,0 +1,55 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Obsidian 深色主题：深邃层次 + 细腻冷灰边框 + 霓虹靛紫主色 -->
+    <Color x:Key="Color.Primary">#7C6CFF</Color>
+    <Color x:Key="Color.Primary2">#5B7CFA</Color>
+    <Color x:Key="Color.Shadow">#40000000</Color>
+
+    <SolidColorBrush x:Key="Brush.Base" Color="#0A0D14"/>
+    <SolidColorBrush x:Key="Brush.Sidebar" Color="#0E121B"/>
+    <SolidColorBrush x:Key="Brush.Base2" Color="#131824"/>
+    <SolidColorBrush x:Key="Brush.Base3" Color="#1A2132"/>
+    <SolidColorBrush x:Key="Brush.InputBg" Color="#0D111A"/>
+    <SolidColorBrush x:Key="Brush.BtnSecondaryBg" Color="#1A2132"/>
+    <SolidColorBrush x:Key="Brush.TrackBg" Color="#20293D"/>
+    <SolidColorBrush x:Key="Brush.DisabledBg" Color="#1B2233"/>
+    <SolidColorBrush x:Key="Brush.DisabledFg" Color="#64748B"/>
+
+    <SolidColorBrush x:Key="Brush.Content" Color="#F1F5F9"/>
+    <SolidColorBrush x:Key="Brush.ContentSub" Color="#CBD5E1"/>
+    <SolidColorBrush x:Key="Brush.ContentMuted" Color="#8C9AB0"/>
+    <SolidColorBrush x:Key="Brush.Border" Color="#222B3E"/>
+    <SolidColorBrush x:Key="Brush.BorderHover" Color="#374563"/>
+
+    <SolidColorBrush x:Key="Brush.Primary" Color="#7C6CFF"/>
+    <SolidColorBrush x:Key="Brush.PrimaryHover" Color="#9183FF"/>
+    <SolidColorBrush x:Key="Brush.PrimarySoft" Color="#227C6CFF"/>
+    <SolidColorBrush x:Key="Brush.PrimaryForeground" Color="#FFFFFF"/>
+
+    <LinearGradientBrush x:Key="Brush.PrimaryGradient" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#7C6CFF" Offset="0"/>
+        <GradientStop Color="#5B7CFA" Offset="1"/>
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="Brush.HeroGlow" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#1F7C6CFF" Offset="0"/>
+        <GradientStop Color="#0D5B7CFA" Offset="0.6"/>
+        <GradientStop Color="#00131824" Offset="1"/>
+    </LinearGradientBrush>
+
+    <SolidColorBrush x:Key="Brush.Success" Color="#22C55E"/>
+    <SolidColorBrush x:Key="Brush.SuccessSoft" Color="#2022C55E"/>
+    <SolidColorBrush x:Key="Brush.Warning" Color="#F59E0B"/>
+    <SolidColorBrush x:Key="Brush.WarningSoft" Color="#20F59E0B"/>
+    <SolidColorBrush x:Key="Brush.Error" Color="#EF4444"/>
+    <SolidColorBrush x:Key="Brush.ErrorSoft" Color="#20EF4444"/>
+    <SolidColorBrush x:Key="Brush.Info" Color="#38BDF8"/>
+    <SolidColorBrush x:Key="Brush.InfoSoft" Color="#2038BDF8"/>
+    <SolidColorBrush x:Key="Brush.MutedSoft" Color="#248C9AB0"/>
+
+    <SolidColorBrush x:Key="Brush.Hover" Color="#1E2638"/>
+    <SolidColorBrush x:Key="Brush.Pressed" Color="#161C2A"/>
+    <SolidColorBrush x:Key="Brush.ToastBg" Color="#F21A2132"/>
+    <SolidColorBrush x:Key="Brush.ToastBorder" Color="#3B4766"/>
+    <SolidColorBrush x:Key="Brush.Overlay" Color="#AA06080D"/>
+</ResourceDictionary>

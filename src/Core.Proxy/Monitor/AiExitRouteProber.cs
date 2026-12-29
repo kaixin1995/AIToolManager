@@ -24,7 +24,7 @@ public sealed record PlatformExitRouteResult(
     string? RouteSplitWarning = null);
 
 /// <summary>
-/// 三大 AI 平台（Antigravity / Claude / Codex）真实出口线路查询器：
+/// Antigravity 与 Codex 两大 AI 平台真实出口线路查询器：
 /// 经当前生效的代理通道向各平台真实生产域名发起 HTTPS 探测，触发下游代理（如 Clash / v2rayN）针对不同域名的分流规则，
 /// 直接获取访问对应 AI 服务时的真实公网出口 IP、所在国家/地区、边缘机房及下游节点名。
 /// </summary>
@@ -45,13 +45,6 @@ public static class AiExitRouteProber
             : $"上游配置 → {upstream.NormalizedScheme.ToUpperInvariant()} {upstream.Host}:{upstream.Port}";
 
         var agTask = ProbeAntigravityExitAsync(dialEndpoint, viaText, ct);
-        var claudeTask = ProbeCloudflareTraceExitAsync(
-            platformKey: "claude",
-            platformName: "Claude (Anthropic)",
-            host: "claude.ai",
-            dialEndpoint: dialEndpoint,
-            viaText: viaText,
-            ct: ct);
         var codexTask = ProbeCloudflareTraceExitAsync(
             platformKey: "codex",
             platformName: "Codex (OpenAI)",
@@ -60,38 +53,18 @@ public static class AiExitRouteProber
             viaText: viaText,
             ct: ct);
 
-        var claudeConsistencyHosts = new[] { "api.anthropic.com", "statsig.anthropic.com" };
-        var claudeApiHoldTask = OpenTlsTunnelHoldAsync(dialEndpoint, "api.anthropic.com", timeoutMs: 5500, ct);
-        var claudeStatsigHoldTask = OpenTlsTunnelHoldAsync(dialEndpoint, "statsig.anthropic.com", timeoutMs: 5500, ct);
+        await Task.WhenAll(agTask, codexTask).ConfigureAwait(false);
+        var clashRoutes = await LocalClashInspector.TrySnapshotActiveRoutesAsync(ct).ConfigureAwait(false);
 
-        IReadOnlyDictionary<string, string> clashRoutes;
-        try
-        {
-            await Task.WhenAll(agTask, claudeTask, codexTask, claudeApiHoldTask, claudeStatsigHoldTask).ConfigureAwait(false);
-            clashRoutes = await LocalClashInspector.TrySnapshotActiveRoutesAsync(ct).ConfigureAwait(false);
-        }
-        finally
-        {
-            if (claudeApiHoldTask.IsCompletedSuccessfully) claudeApiHoldTask.Result.HeldConnection?.Dispose();
-            if (claudeStatsigHoldTask.IsCompletedSuccessfully) claudeStatsigHoldTask.Result.HeldConnection?.Dispose();
-        }
+        var agRes = AttachClashHint(await agTask.ConfigureAwait(false), clashRoutes, "googleapis.com", "google.com");
+        var codexRes = AttachClashHint(await codexTask.ConfigureAwait(false), clashRoutes, "chatgpt.com", "openai.com");
 
-        var claudeRaw = AttachClashHint(await claudeTask.ConfigureAwait(false), clashRoutes, "claude.ai", "anthropic.com", "statsig.anthropic.com");
-        var claudeApiRes = await claudeApiHoldTask.ConfigureAwait(false);
-        if (claudeRaw.Success && !claudeApiRes.Ok)
+        if (codexRes.Success)
         {
-            claudeRaw = claudeRaw with
-            {
-                Success = false,
-                StatusMessage = $"claude.ai 可达，但核心 API api.anthropic.com:443 隧道握手失败：{claudeApiRes.ErrorMessage}",
-            };
-        }
-        else if (claudeRaw.Success)
-        {
-            var (hasWarn, warnMsg) = EvaluateClashRouteConsistency("claude.ai", claudeConsistencyHosts, clashRoutes);
+            var (hasWarn, warnMsg) = EvaluateClashRouteConsistency("chatgpt.com", new[] { "api.openai.com", "ab.chatgpt.com" }, clashRoutes);
             if (hasWarn && !string.IsNullOrWhiteSpace(warnMsg))
             {
-                claudeRaw = claudeRaw with
+                codexRes = codexRes with
                 {
                     HasRouteSplitWarning = true,
                     RouteSplitWarning = warnMsg,
@@ -100,14 +73,7 @@ public static class AiExitRouteProber
             }
         }
 
-        var results = new[]
-        {
-            AttachClashHint(await agTask.ConfigureAwait(false), clashRoutes, "googleapis.com", "google.com"),
-            claudeRaw,
-            AttachClashHint(await codexTask.ConfigureAwait(false), clashRoutes, "chatgpt.com", "openai.com"),
-        };
-
-        return results;
+        return new[] { agRes, codexRes };
     }
 
     private sealed record TlsHoldProbeResult(bool Ok, string? ErrorMessage, IDisposable? HeldConnection);
@@ -145,7 +111,7 @@ public static class AiExitRouteProber
                     checkHosts.Add(h.Trim());
             }
         }
-        // 同时将已在活跃连接表里捕获到的常见 Claude 遥测域名纳入对比
+        // 同时将已在活跃连接表里捕获到的常见 AI 遥测域名纳入对比
         foreach (var extra in new[] { "statsigapi.net", "featuregates.org", "datadoghq.com" })
         {
             if (clashRoutes.Keys.Any(k => k.Contains(extra, StringComparison.OrdinalIgnoreCase))

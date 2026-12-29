@@ -15,9 +15,9 @@ public class ConnectionMonitorTests
     [Fact]
     public void TlsSniExtractor_ExtractsServerNameFromClientHello()
     {
-        byte[] packet = BuildMinimalTlsClientHello("api.anthropic.com");
+        byte[] packet = BuildMinimalTlsClientHello("api.openai.com");
         string? sni = TlsSniExtractor.TryExtractSni(packet);
-        Assert.Equal("api.anthropic.com", sni);
+        Assert.Equal("api.openai.com", sni);
     }
 
     [Fact]
@@ -41,7 +41,7 @@ public class ConnectionMonitorTests
     [Fact]
     public void AiExitRouteProber_ParsesCloudflareTraceAndCountry()
     {
-        const string sample = "fl=29f12\nh=claude.ai\nip=104.28.192.15\nts=1732700000.123\nvisit_scheme=https\nloc=us\ncolo=sjc\n";
+        const string sample = "fl=29f12\nh=chatgpt.com\nip=104.28.192.15\nts=1732700000.123\nvisit_scheme=https\nloc=us\ncolo=sjc\n";
         var (ip, loc, colo) = AiExitRouteProber.ParseCloudflareTrace(sample);
 
         Assert.Equal("104.28.192.15", ip);
@@ -182,13 +182,13 @@ public class ConnectionMonitorTests
     [Fact]
     public void AiTelemetryClassifier_ClassifiesTelemetryAndNormalDomainsCorrectly()
     {
-        Assert.True(AiTelemetryClassifier.Classify("statsig.anthropic.com").IsTelemetry);
+        Assert.True(AiTelemetryClassifier.Classify("statsigapi.net").IsTelemetry);
         Assert.True(AiTelemetryClassifier.Classify("http-intake.logs.us5.datadoghq.com").IsTelemetry);
         Assert.True(AiTelemetryClassifier.Classify("ab.chatgpt.com").IsTelemetry);
         Assert.True(AiTelemetryClassifier.Classify("o33249.ingest.sentry.io").IsTelemetry);
         Assert.True(AiTelemetryClassifier.Classify("antigravity-unleash.goog").IsTelemetry);
 
-        Assert.False(AiTelemetryClassifier.Classify("api.anthropic.com").IsTelemetry);
+        Assert.False(AiTelemetryClassifier.Classify("api.openai.com").IsTelemetry);
         Assert.False(AiTelemetryClassifier.Classify("chatgpt.com").IsTelemetry);
         Assert.False(AiTelemetryClassifier.Classify("daily-cloudcode-pa.googleapis.com").IsTelemetry);
     }
@@ -212,7 +212,7 @@ public class ConnectionMonitorTests
             s.Shutdown(SocketShutdown.Send);
         });
 
-        // 2. 模拟上游 HTTP CONNECT 代理（验证桥接收到 CONNECT statsig.anthropic.com:<port> 并转发给上游）
+        // 2. 模拟上游 HTTP CONNECT 代理（验证桥接收到 CONNECT ab.chatgpt.com:<port> 并转发给上游）
         using var upstreamProxy = new TcpListener(IPAddress.Loopback, 0);
         upstreamProxy.Start();
         int upstreamPort = ((IPEndPoint)upstreamProxy.LocalEndpoint).Port;
@@ -248,7 +248,7 @@ public class ConnectionMonitorTests
             await client.ConnectAsync(IPAddress.Loopback, bridge.ListenPort);
             using var stream = new NetworkStream(client, ownsSocket: false);
 
-            string connectReq = $"CONNECT statsig.anthropic.com:{targetPort} HTTP/1.1\r\nHost: statsig.anthropic.com:{targetPort}\r\n\r\n";
+            string connectReq = $"CONNECT ab.chatgpt.com:{targetPort} HTTP/1.1\r\nHost: ab.chatgpt.com:{targetPort}\r\n\r\n";
             await stream.WriteAsync(Encoding.ASCII.GetBytes(connectReq));
 
             var respBuf = new byte[256];
@@ -266,29 +266,45 @@ public class ConnectionMonitorTests
 
         await Task.WhenAll(serverTask, upstreamTask);
         Assert.NotNull(receivedUpstreamConnect);
-        Assert.Contains($"CONNECT statsig.anthropic.com:{targetPort}", receivedUpstreamConnect);
+        Assert.Contains($"CONNECT ab.chatgpt.com:{targetPort}", receivedUpstreamConnect);
 
         await Task.Delay(80);
         var snapshots = await tracker.CaptureEnrichedSnapshotsAsync(true, bridge.ListenPort, upstreamPort);
         var snap = Assert.Single(snapshots, s => s.RouteKind == ConnectionRouteKind.TransparentProxy);
-        Assert.Equal("statsig.anthropic.com", snap.TargetDomain);
-        Assert.Equal("Claude", snap.AiFamily);
+        Assert.Equal("ab.chatgpt.com", snap.TargetDomain);
+        Assert.Equal("Codex", snap.AiFamily);
         Assert.True(snap.IsTelemetry);
         Assert.Equal(14, snap.UploadedBytes);
         Assert.Equal(6, snap.DownloadedBytes);
     }
 
     [Fact]
-    public void QuickLaunchConfig_EnsureInitialized_SeedsThreeBuiltinBrands()
+    public void QuickLaunchConfig_EnsureInitialized_SeedsTwoBuiltinBrandsAndPrunesLegacyClaude()
     {
         var cfg = new Core.Common.Config.QuickLaunchConfig();
         cfg.EnsureInitialized();
 
-        Assert.Equal(3, cfg.Brands.Count);
-        Assert.Equal(new[] { "Antigravity", "Claude", "Codex" }, cfg.Brands.Select(b => b.Name).ToArray());
+        Assert.Equal(2, cfg.Brands.Count);
+        Assert.Equal(new[] { "Antigravity", "Codex" }, cfg.Brands.Select(b => b.Name).ToArray());
         Assert.Equal(3, cfg.Brands[0].Items.Count);
         Assert.Equal(2, cfg.Brands[1].Items.Count);
-        Assert.Equal(2, cfg.Brands[2].Items.Count);
+
+        // 模拟旧版 config.json 残留的内置 claude 品牌卡片，确保初始化时自动清理
+        cfg.Brands.Add(new Core.Common.Config.QuickLaunchBrandConfig
+        {
+            Id = "claude",
+            Name = "Claude",
+            IsBuiltin = true,
+            Items = new List<Core.Common.Config.QuickLaunchItemConfig>
+            {
+                new() { Id = "claude-desktop", Label = "桌面版", BuiltinTargetKey = "claude-desktop" },
+                new() { Id = "claude-cli", Label = "CLI", BuiltinTargetKey = "claude-cli" },
+            },
+        });
+        cfg.EnsureInitialized();
+
+        Assert.Equal(2, cfg.Brands.Count);
+        Assert.DoesNotContain(cfg.Brands, b => b.Id == "claude");
     }
 
     [Fact]
@@ -318,7 +334,7 @@ public class ConnectionMonitorTests
             },
         });
 
-        var composed = Core.Proxy.Rules.ProxyRuleComposer.Compose(proxyCfg, discovery, @"C:\Tools\AntigravityManager.exe", ql);
+        var composed = Core.Proxy.Rules.ProxyRuleComposer.Compose(proxyCfg, discovery, @"C:\Tools\AIToolManager.exe", ql);
         Assert.Contains(composed.Handle, r => r.Source == "Devin (桌面版)" && r.Pattern.Contains("Devin", StringComparison.OrdinalIgnoreCase));
     }
 

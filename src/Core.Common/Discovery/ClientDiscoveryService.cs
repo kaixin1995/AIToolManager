@@ -31,13 +31,9 @@ public record ClientTargetDiscovery(
 public record ClientDiscoveryResult(
     ClientTargetDiscovery Desktop,
     ClientTargetDiscovery Cli,
-    ClientTargetDiscovery? ClaudeDesktop = null,
-    ClientTargetDiscovery? ClaudeCli = null,
     ClientTargetDiscovery? CodexDesktop = null,
     ClientTargetDiscovery? CodexCli = null)
 {
-    public ClientTargetDiscovery EffectiveClaudeDesktop => ClaudeDesktop ?? ClientTargetDiscovery.Empty("未检测到 Claude Desktop");
-    public ClientTargetDiscovery EffectiveClaudeCli => ClaudeCli ?? ClientTargetDiscovery.Empty("未检测到 Claude Code CLI");
     public ClientTargetDiscovery EffectiveCodexDesktop => CodexDesktop ?? ClientTargetDiscovery.Empty("未检测到 Codex Desktop");
     public ClientTargetDiscovery EffectiveCodexCli => CodexCli ?? ClientTargetDiscovery.Empty("未检测到 Codex CLI");
 }
@@ -49,13 +45,11 @@ public record AiProcessTelemetry(int ProcessCount, int PrimaryPid, int HelperCou
     public int TotalCount => ProcessCount + HelperCount;
 }
 
-/// <summary>6 大 AI 客户端的实时进程监控快照。</summary>
+/// <summary>Antigravity 与 Codex 客户端的实时进程监控快照。</summary>
 public record AiProcessMonitorSnapshot(
     AiProcessTelemetry AntigravityDesktop,
     AiProcessTelemetry AntigravityIde,
     AiProcessTelemetry AntigravityCli,
-    AiProcessTelemetry ClaudeDesktop,
-    AiProcessTelemetry ClaudeCli,
     AiProcessTelemetry CodexDesktop,
     AiProcessTelemetry CodexCli);
 
@@ -134,6 +128,7 @@ public static partial class ClientDiscoveryService
 
     private static readonly string[] ManagerNameMarkers =
     {
+        "aitoolmanager", "ai-tool-manager", "aitool_manager", "aitool manager",
         "antigravitymanager", "antigravity-manager", "antigravity_manager", "antigravity manager",
         "antigravitytools", "antigravity-tools", "antigravity_tools", "antigravity tools",
         "antigravitytool",
@@ -170,12 +165,10 @@ public static partial class ClientDiscoveryService
         var manualCli = FirstNonEmpty(
             targets.CliPath,
             config.Paths.CliExecutable);
-        var manualClaudeDesktop = FirstNonEmpty(targets.ClaudeDesktopPath);
-        var manualClaudeCli = FirstNonEmpty(targets.ClaudeCliPath);
         var manualCodexDesktop = FirstNonEmpty(targets.CodexDesktopPath);
         var manualCodexCli = FirstNonEmpty(targets.CodexCliPath);
 
-        var key = $"{manualDesktop}|{manualCli}|{config.Paths.IdeExecutable}|{config.Paths.ClassicExecutable}|{manualClaudeDesktop}|{manualClaudeCli}|{manualCodexDesktop}|{manualCodexCli}";
+        var key = $"{manualDesktop}|{manualCli}|{config.Paths.IdeExecutable}|{config.Paths.ClassicExecutable}|{manualCodexDesktop}|{manualCodexCli}";
 
         if (!forceRefresh)
         {
@@ -193,11 +186,9 @@ public static partial class ClientDiscoveryService
 
         var desktop = DiscoverDesktop(manualDesktop, config.Paths);
         var cli = DiscoverCli(manualCli);
-        var claudeDesktop = DiscoverClaudeDesktop(manualClaudeDesktop);
-        var claudeCli = DiscoverClaudeCli(manualClaudeCli);
         var codexDesktop = DiscoverCodexDesktop(manualCodexDesktop);
         var codexCli = DiscoverCodexCli(manualCodexCli);
-        var result = new ClientDiscoveryResult(desktop, cli, claudeDesktop, claudeCli, codexDesktop, codexCli);
+        var result = new ClientDiscoveryResult(desktop, cli, codexDesktop, codexCli);
 
         lock (CacheGate)
         {
@@ -257,8 +248,6 @@ public static partial class ClientDiscoveryService
     private static bool IsCachedDiscoveryStillValid(ClientDiscoveryResult cached)
         => IsTargetStillValid(cached.Desktop)
            && IsTargetStillValid(cached.Cli)
-           && (cached.ClaudeDesktop is null || IsTargetStillValid(cached.ClaudeDesktop))
-           && (cached.ClaudeCli is null || IsTargetStillValid(cached.ClaudeCli))
            && (cached.CodexDesktop is null || IsTargetStillValid(cached.CodexDesktop))
            && (cached.CodexCli is null || IsTargetStillValid(cached.CodexCli));
 
@@ -574,32 +563,10 @@ public static partial class ClientDiscoveryService
             "未自动扫到，可点「浏览」手动指定（仍按 agy 兜底）");
     }
 
-    // ==================== Claude Desktop / Claude Code CLI / Codex Desktop / Codex CLI 扫描 ====================
+    // ==================== Codex Desktop / Codex CLI 扫描 ====================
 
-    private static readonly string[] ClaudeDesktopExeNames = { "claude.exe", "Claude.exe" };
-    private static readonly string[] ClaudeCliExeNames = { "claude.exe", "claude-code.exe" };
     private static readonly string[] CodexDesktopExeNames = { "Codex.exe", "codex.exe" };
     private static readonly string[] CodexCliExeNames = { "codex.exe", "codex-x86_64-pc-windows-msvc.exe", "codex-aarch64-pc-windows-msvc.exe" };
-
-    public static bool IsClaudeDesktopPath(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return false;
-        var norm = path.Replace('/', '\\');
-        if (norm.Contains("claude-code", StringComparison.OrdinalIgnoreCase)
-            || norm.Contains(@"\.local\bin\", StringComparison.OrdinalIgnoreCase)
-            || norm.Contains(@"\.claude\local\", StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        return norm.Contains(@"\AnthropicClaude\", StringComparison.OrdinalIgnoreCase)
-            || norm.Contains(@"\WindowsApps\Claude", StringComparison.OrdinalIgnoreCase)
-            || norm.Contains(@"\WindowsApps\Anthropic.Claude", StringComparison.OrdinalIgnoreCase)
-            || norm.Contains(@"\ClaudeDesktop\", StringComparison.OrdinalIgnoreCase)
-            || norm.Contains(@"\claude-desktop\", StringComparison.OrdinalIgnoreCase)
-            || norm.Contains(@"\AppData\Roaming\Claude\", StringComparison.OrdinalIgnoreCase)
-            || norm.Contains(@"\AppData\Local\Claude\", StringComparison.OrdinalIgnoreCase)
-            || norm.Contains(@"\Programs\Claude\", StringComparison.OrdinalIgnoreCase)
-            || norm.Contains(@"\Program Files\Claude\", StringComparison.OrdinalIgnoreCase);
-    }
 
     public static bool IsCodexDesktopPath(string? path)
     {
@@ -631,255 +598,6 @@ public static partial class ClientDiscoveryService
         var file = Path.GetFileName(trimmed);
         return file.Equals("node.exe", StringComparison.OrdinalIgnoreCase)
             || file.Equals("node", StringComparison.OrdinalIgnoreCase);
-    }
-
-    public static ClientTargetDiscovery DiscoverClaudeDesktop(string? manualPath)
-    {
-        if (!string.IsNullOrWhiteSpace(manualPath))
-        {
-            var resolved = ResolveManualPaths(manualPath, ClaudeDesktopExeNames);
-            if (resolved.Count > 0)
-            {
-                return new ClientTargetDiscovery(
-                    ClientDetectionStatus.ManualValid,
-                    resolved[0],
-                    resolved,
-                    resolved.Count > 1 ? $"手动指定（{resolved.Count} 个路径）" : "手动指定路径");
-            }
-            return new ClientTargetDiscovery(
-                ClientDetectionStatus.ManualMissing,
-                manualPath.Trim(),
-                Array.Empty<string>(),
-                "手动指定路径不存在，请检查或重新浏览");
-        }
-
-        var found = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        void TryAddFile(string? path)
-        {
-            if (string.IsNullOrWhiteSpace(path)) return;
-            var p = path.Trim().Trim('"');
-            if (!File.Exists(p)) return;
-            if (Path.GetFileName(p).StartsWith("uninstall", StringComparison.OrdinalIgnoreCase)) return;
-            var canonical = CanonicalizePath(p);
-            if (seen.Add(canonical)) found.Add(canonical);
-        }
-
-        void TryAddFileOrDir(string? path)
-        {
-            if (string.IsNullOrWhiteSpace(path)) return;
-            var p = path.Trim().Trim('"');
-            if (File.Exists(p)) { TryAddFile(p); return; }
-            if (!Directory.Exists(p)) return;
-            var canonical = CanonicalizePath(p);
-            if (seen.Add(canonical)) found.Add(canonical);
-        }
-
-        // 1. 运行中的 Claude Desktop 进程
-        ScanRunningProcessesByPredicate(
-            (name, exe) => name.Equals("claude", StringComparison.OrdinalIgnoreCase) && IsClaudeDesktopPath(exe),
-            TryAddFile);
-
-        // 2. Squirrel / 标准安装目录（%LOCALAPPDATA%\AnthropicClaude 等）
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (!string.IsNullOrEmpty(local))
-        {
-            var anthropicDir = Path.Combine(local, "AnthropicClaude");
-            if (Directory.Exists(anthropicDir))
-            {
-                TryAddFile(Path.Combine(anthropicDir, "claude.exe"));
-                try
-                {
-                    foreach (var appVerDir in Directory.EnumerateDirectories(anthropicDir, "app-*").OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase))
-                        TryAddFile(Path.Combine(appVerDir, "claude.exe"));
-                }
-                catch { /* ignore */ }
-            }
-        }
-
-        foreach (var root in GetDesktopSearchRoots())
-        {
-            foreach (var folder in new[] { "AnthropicClaude", "Claude", "Claude Desktop", "claude-desktop" })
-            {
-                var dir = Path.Combine(root, folder);
-                if (!Directory.Exists(dir)) continue;
-                foreach (var exe in ClaudeDesktopExeNames)
-                    TryAddFile(Path.Combine(dir, exe));
-            }
-        }
-
-        // 3. Windows MSIX / AppX 商店包
-        if (OperatingSystem.IsWindows())
-        {
-            ScanAppxPackages(
-                pkgName => pkgName.StartsWith("Claude_", StringComparison.OrdinalIgnoreCase)
-                           || pkgName.StartsWith("Anthropic.Claude", StringComparison.OrdinalIgnoreCase),
-                new[] { @"app\Claude.exe", @"app\claude.exe", "Claude.exe", "claude.exe" },
-                TryAddFileOrDir);
-
-            ScanUninstallRegistryByKeyword(
-                display => display.Contains("Claude", StringComparison.OrdinalIgnoreCase)
-                           && !display.Contains("Code", StringComparison.OrdinalIgnoreCase)
-                           && !display.Contains("Antigravity", StringComparison.OrdinalIgnoreCase),
-                ClaudeDesktopExeNames,
-                TryAddFile);
-        }
-
-        if (found.Count > 0)
-        {
-            var hint = found.Count == 1 ? "已自动扫描发现" : $"已自动发现 {found.Count} 个安装位置";
-            return new ClientTargetDiscovery(ClientDetectionStatus.AutoDetected, found[0], found, hint);
-        }
-
-        return new ClientTargetDiscovery(
-            ClientDetectionStatus.NotFound,
-            null,
-            Array.Empty<string>(),
-            "未自动扫到，可点「浏览」指定 Claude.exe（仍按安装目录兜底）");
-    }
-
-    public static ClientTargetDiscovery DiscoverClaudeCli(string? manualPath)
-    {
-        if (!string.IsNullOrWhiteSpace(manualPath))
-        {
-            var resolved = ResolveManualPaths(manualPath, new[] { "claude.exe", "claude-code.exe", "claude.cmd" });
-            if (resolved.Count > 0)
-            {
-                bool npmOnly = resolved.All(IsScriptOrNodeWrapperPath);
-                var hint = npmOnly
-                    ? "手动指定为 npm/脚本版（为防误拦全局 node.exe，建议换用原生 claude.exe）"
-                    : (resolved.Count > 1 ? $"手动指定（{resolved.Count} 个路径）" : "手动指定路径");
-                return new ClientTargetDiscovery(ClientDetectionStatus.ManualValid, resolved[0], resolved, hint, npmOnly);
-            }
-            return new ClientTargetDiscovery(
-                ClientDetectionStatus.ManualMissing,
-                manualPath.Trim(),
-                Array.Empty<string>(),
-                "手动指定路径不存在，请检查或重新浏览");
-        }
-
-        var nativeFound = new List<string>();
-        var nativeSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        void TryAddNative(string? path)
-        {
-            if (string.IsNullOrWhiteSpace(path)) return;
-            var p = path.Trim().Trim('"');
-            if (!File.Exists(p)) return;
-            if (IsClaudeDesktopPath(p)) return;
-            if (IsScriptOrNodeWrapperPath(p)) return;
-            var canonical = CanonicalizePath(p);
-            if (nativeSeen.Add(canonical)) nativeFound.Add(canonical);
-        }
-
-        // 1. 运行中的 Claude Code CLI 原生进程
-        ScanRunningProcessesByPredicate(
-            (name, exe) => (name.Equals("claude", StringComparison.OrdinalIgnoreCase)
-                            || name.Equals("claude-code", StringComparison.OrdinalIgnoreCase))
-                           && !IsClaudeDesktopPath(exe),
-            TryAddNative);
-
-        // 2. 原生安装目录
-        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        var dirs = new List<string>();
-        if (!string.IsNullOrEmpty(home))
-        {
-            dirs.Add(Path.Combine(home, ".local", "bin"));
-            dirs.Add(Path.Combine(home, ".claude", "local"));
-            dirs.Add(Path.Combine(home, ".claude", "bin"));
-            dirs.Add(Path.Combine(home, "scoop", "shims"));
-            dirs.Add(Path.Combine(home, "scoop", "apps", "claude-code", "current"));
-        }
-        if (!string.IsNullOrEmpty(local))
-        {
-            dirs.Add(Path.Combine(local, "Programs", "claude-code"));
-            dirs.Add(Path.Combine(local, "claude-code"));
-        }
-
-        foreach (var dir in dirs)
-        {
-            if (!Directory.Exists(dir)) continue;
-            foreach (var exe in ClaudeCliExeNames)
-                TryAddNative(Path.Combine(dir, exe));
-        }
-
-        // 2.5 Windows 官方原生安装器版本目录（~/.local/share/claude/versions/<版本号>.exe）与 Claude Desktop 内置 claude-code
-        if (!string.IsNullOrEmpty(home))
-        {
-            var shareVersionsDir = Path.Combine(home, ".local", "share", "claude", "versions");
-            if (Directory.Exists(shareVersionsDir))
-            {
-                try
-                {
-                    foreach (var file in new DirectoryInfo(shareVersionsDir).EnumerateFiles("*.exe")
-                                 .OrderByDescending(f => f.LastWriteTimeUtc))
-                    {
-                        TryAddNative(file.FullName);
-                    }
-                }
-                catch { /* ignore */ }
-            }
-        }
-        if (!string.IsNullOrEmpty(appData))
-        {
-            var roamingClaudeCodeDir = Path.Combine(appData, "Claude", "claude-code");
-            if (Directory.Exists(roamingClaudeCodeDir))
-            {
-                try
-                {
-                    foreach (var verDir in Directory.EnumerateDirectories(roamingClaudeCodeDir)
-                                 .OrderByDescending(d => d, StringComparer.OrdinalIgnoreCase))
-                    {
-                        foreach (var exe in ClaudeCliExeNames)
-                            TryAddNative(Path.Combine(verDir, exe));
-                    }
-                }
-                catch { /* ignore */ }
-            }
-        }
-
-        // 3. PATH 中的原生 exe
-        ScanPathEnv(ClaudeCliExeNames, TryAddNative);
-
-        if (nativeFound.Count > 0)
-        {
-            var hint = nativeFound.Count == 1 ? "已自动发现原生二进制" : $"已自动发现 {nativeFound.Count} 处原生二进制";
-            return new ClientTargetDiscovery(ClientDetectionStatus.AutoDetected, nativeFound[0], nativeFound, hint);
-        }
-
-        // 4. 兜底检测是否仅安装了 npm 版 claude.cmd（仅用于状态提示，绝不拦截全局 node.exe）
-        var cmdFound = new List<string>();
-        var cmdSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        void TryAddCmd(string? path)
-        {
-            if (string.IsNullOrWhiteSpace(path)) return;
-            var p = path.Trim().Trim('"');
-            if (!File.Exists(p)) return;
-            var canonical = CanonicalizePath(p);
-            if (cmdSeen.Add(canonical)) cmdFound.Add(canonical);
-        }
-        if (!string.IsNullOrEmpty(appData))
-            TryAddCmd(Path.Combine(appData, "npm", "claude.cmd"));
-        ScanPathEnv(new[] { "claude.cmd" }, TryAddCmd);
-
-        if (cmdFound.Count > 0)
-        {
-            return new ClientTargetDiscovery(
-                ClientDetectionStatus.AutoDetected,
-                cmdFound[0],
-                cmdFound,
-                "检测到 npm 脚本版（为防误拦全局 node.exe，建议安装官方原生 claude.exe）",
-                IsNpmWrapperOnly: true);
-        }
-
-        return new ClientTargetDiscovery(
-            ClientDetectionStatus.NotFound,
-            null,
-            Array.Empty<string>(),
-            "未自动扫到，可点「浏览」指定原生 claude.exe");
     }
 
     public static ClientTargetDiscovery DiscoverCodexDesktop(string? manualPath)
@@ -1120,14 +838,12 @@ public static partial class ClientDiscoveryService
         return null;
     }
 
-    /// <summary>一次遍历系统进程，实时探测 6 大 AI 客户端（含 Antigravity IDE）的运行进程数与主 PID。</summary>
+    /// <summary>一次遍历系统进程，实时探测 Antigravity 与 Codex 客户端的运行进程数与主 PID。</summary>
     public static AiProcessMonitorSnapshot ProbeAllRunningAiProcesses()
     {
         int agDesktop = 0, agDesktopPid = 0, lsCount = 0;
         int agIde = 0, agIdePid = 0;
         int agCli = 0, agCliPid = 0;
-        int claudeDesktop = 0, claudeDesktopPid = 0;
-        int claudeCli = 0, claudeCliPid = 0;
         int codexDesktop = 0, codexDesktopPid = 0;
         int codexCli = 0, codexCliPid = 0;
 
@@ -1143,7 +859,8 @@ public static partial class ClientDiscoveryService
                     try { name = p.ProcessName; }
                     catch { continue; }
 
-                    if (string.Equals(name, "AntigravityManager", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(name, "AIToolManager", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(name, "AntigravityManager", StringComparison.OrdinalIgnoreCase))
                         continue;
 
                     if (name.StartsWith("language_server", StringComparison.OrdinalIgnoreCase))
@@ -1175,26 +892,6 @@ public static partial class ClientDiscoveryService
                         {
                             agDesktop++;
                             if (agDesktopPid == 0) agDesktopPid = p.Id;
-                        }
-                        continue;
-                    }
-
-                    if (string.Equals(name, "claude", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(name, "claude-code", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string? exe = null;
-                        try { exe = p.MainModule?.FileName; } catch { }
-                        bool isDesktop = IsClaudeDesktopPath(exe)
-                            || (string.IsNullOrEmpty(exe) && p.MainWindowHandle != IntPtr.Zero);
-                        if (isDesktop)
-                        {
-                            claudeDesktop++;
-                            if (claudeDesktopPid == 0) claudeDesktopPid = p.Id;
-                        }
-                        else
-                        {
-                            claudeCli++;
-                            if (claudeCliPid == 0) claudeCliPid = p.Id;
                         }
                         continue;
                     }
@@ -1239,8 +936,6 @@ public static partial class ClientDiscoveryService
             AntigravityDesktop: new AiProcessTelemetry(agDesktop, agDesktopPid, lsCount),
             AntigravityIde: new AiProcessTelemetry(agIde, agIdePid),
             AntigravityCli: new AiProcessTelemetry(agCli, agCliPid),
-            ClaudeDesktop: new AiProcessTelemetry(claudeDesktop, claudeDesktopPid),
-            ClaudeCli: new AiProcessTelemetry(claudeCli, claudeCliPid),
             CodexDesktop: new AiProcessTelemetry(codexDesktop, codexDesktopPid),
             CodexCli: new AiProcessTelemetry(codexCli, codexCliPid));
     }
@@ -1257,8 +952,7 @@ public static partial class ClientDiscoveryService
                     if (p.Id == selfPid) continue;
                     string name;
                     try { name = p.ProcessName; } catch { continue; }
-                    if (!name.Contains("claude", StringComparison.OrdinalIgnoreCase)
-                        && !name.Contains("codex", StringComparison.OrdinalIgnoreCase))
+                    if (!name.Contains("codex", StringComparison.OrdinalIgnoreCase))
                         continue;
                     string? exe = null;
                     try { exe = p.MainModule?.FileName; } catch { continue; }

@@ -527,7 +527,7 @@
     const prefetchConversation = id => {
       if (!id || disposed || !options.enabled || prefetching.has(id) || stateCache.has(id)) return;
       prefetching.add(id);
-      void request('state', { conversationId: id, execution: adapter.executionState?.(id) })
+      void request('state', { conversationId: id, execution: adapter.executionState?.(id), compact: true })
         .then(reply => {
           rememberState(id, reply);
           if (id === currentId() && state?.conversationId !== id) {
@@ -1661,8 +1661,8 @@
         )].slice(0, 4);
         if (!id && !extraIds.length) return;
         const [mainReply, ...extraReplies] = await Promise.all([
-          id ? request('state', { conversationId: id, execution }) : Promise.resolve(null),
-          ...extraIds.map(extraId => request('state', { conversationId: extraId }).then(reply => ({ extraId, reply })).catch(() => null))
+          id ? request('state', { conversationId: id, execution, compact: true }) : Promise.resolve(null),
+          ...extraIds.map(extraId => request('state', { conversationId: extraId, compact: true }).then(reply => ({ extraId, reply })).catch(() => null))
         ]);
         let updatedAny = false;
         for (const item of extraReplies) {

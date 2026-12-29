@@ -1,0 +1,1035 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Core.Accounts.AiToolSync;
+using Core.Accounts.Models;
+using Core.Accounts.Quota;
+using Core.Accounts.Storage;
+using Core.Accounts.Switching;
+using Core.Common.Config;
+using Core.Common.Discovery;
+using Microsoft.Data.Sqlite;
+using Xunit;
+using ZstdSharp;
+
+namespace Core.Accounts.Tests;
+
+public sealed class AiToolSyncTests : IDisposable
+{
+    private readonly string _tempDir;
+    private readonly string _codexHome;
+
+    public AiToolSyncTests()
+    {
+        _tempDir = Path.Combine(Path.GetTempPath(), "agm-sync-test-" + Guid.NewGuid().ToString("N")[..8]);
+        _codexHome = Path.Combine(_tempDir, ".codex");
+        Directory.CreateDirectory(_codexHome);
+    }
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_tempDir, recursive: true); } catch { /* ignore */ }
+    }
+
+    [Fact]
+    public void BaseUrlValidation_EnforcesHttpsForPublicHosts_AllowsHttpForPrivateLoopback()
+    {
+        Assert.Equal("https://aitool.example.com:5029/", AiToolSyncClient.ValidateBaseUrl("https://aitool.example.com:5029").ToString());
+        Assert.Throws<AiToolSyncException>(() => AiToolSyncClient.ValidateBaseUrl("http://aitool.example.com:5029"));
+        Assert.Throws<AiToolSyncException>(() => AiToolSyncClient.ValidateBaseUrl("ftp://aitool.example.com:5029"));
+        Assert.Throws<AiToolSyncException>(() => AiToolSyncClient.ValidateBaseUrl(""));
+        Assert.Equal("http://127.0.0.1:5029/", AiToolSyncClient.ValidateBaseUrl("http://127.0.0.1:5029").ToString());
+        Assert.Equal("http://localhost:5029/", AiToolSyncClient.ValidateBaseUrl("http://localhost:5029").ToString());
+        Assert.Equal("http://192.168.1.10:5029/", AiToolSyncClient.ValidateBaseUrl("http://192.168.1.10:5029").ToString());
+        Assert.Equal("http://10.0.0.5:5029/", AiToolSyncClient.ValidateBaseUrl("http://10.0.0.5:5029").ToString());
+        Assert.Equal("http://172.16.1.2:5029/", AiToolSyncClient.ValidateBaseUrl("http://172.16.1.2:5029").ToString());
+    }
+
+    [Fact]
+    public void TokenProtector_RoundTripsWithDpapi_AndMasksSafely()
+    {
+        const string plain = "atsync_aabbccddeeff.SuperSecretValue1234567890";
+        string protectedValue = SyncTokenProtector.Protect(plain);
+        Assert.NotEqual(plain, protectedValue);
+        Assert.DoesNotContain("SuperSecretValue", protectedValue);
+        Assert.Equal(plain, SyncTokenProtector.Unprotect(protectedValue));
+
+        // 升级平滑兼容：旧版 AntigravityManager 熵加密的 DPAPI 密文也能无损解密
+        if (OperatingSystem.IsWindows())
+        {
+            byte[] legacyEntropy = Encoding.UTF8.GetBytes("AntigravityManager:AiToolSync:v1");
+            byte[] legacyCipher = System.Security.Cryptography.ProtectedData.Protect(
+                Encoding.UTF8.GetBytes(plain), legacyEntropy, System.Security.Cryptography.DataProtectionScope.CurrentUser);
+            string legacyStored = "dpapi:" + Convert.ToBase64String(legacyCipher);
+            Assert.Equal(plain, SyncTokenProtector.Unprotect(legacyStored));
+        }
+
+        string masked = SyncTokenProtector.Mask(plain);
+        Assert.StartsWith("atsync_aab", masked);
+        Assert.DoesNotContain("SuperSecretValue", masked);
+        Assert.Null(SyncTokenProtector.Unprotect("not-valid-protected-data"));
+    }
+
+    [Fact]
+    public void HmacSignature_IsDeterministicAndMatchesCanonicalSpecification()
+    {
+        const string token = "atsync_010203040506.testsecretvalue";
+        byte[] body = Encoding.UTF8.GetBytes("""{"entries":[]}""");
+        string sig1 = AiToolSyncClient.ComputeSignatureHex(token, "POST", "/sync/v1/codex/usage-logs", "1798500000", "nonce-1234567890", body);
+        string sig2 = AiToolSyncClient.ComputeSignatureHex(token, "post", "/sync/v1/codex/usage-logs", "1798500000", "nonce-1234567890", body);
+        string sigTampered = AiToolSyncClient.ComputeSignatureHex(token, "POST", "/sync/v1/codex/usage-logs", "1798500000", "nonce-1234567890", Encoding.UTF8.GetBytes("""{"entries":[1]}"""));
+
+        Assert.Equal(64, sig1.Length);
+        Assert.Equal("2ec302e1fad76165c14c1355954bac2590ff04950b54c5ea6a6ea58411697a28", sig1);
+        Assert.Equal(sig1, sig2);
+        Assert.NotEqual(sig1, sigTampered);
+    }
+
+    [Fact]
+    public async Task SyncClient_AllEndpoints_SendValidHmacHeaders_AndHandleErrors()
+    {
+        const string token = "atsync_010203040506.testsecretvalue";
+        const string baseUrl = "https://aitool.example.test:5029";
+        var fixedNow = DateTimeOffset.FromUnixTimeSeconds(1798500000);
+        var seenNonces = new HashSet<string>(StringComparer.Ordinal);
+        var seenPaths = new List<string>();
+        int requestCount = 0;
+
+        using var handler = new StubHttpHandler(async (req, body) =>
+        {
+            requestCount++;
+            Assert.Equal("Bearer", req.Headers.Authorization?.Scheme);
+            Assert.Equal(token, req.Headers.Authorization?.Parameter);
+
+            string ts = req.Headers.GetValues("X-Sync-Timestamp").Single();
+            string nonce = req.Headers.GetValues("X-Sync-Nonce").Single();
+            string sig = req.Headers.GetValues("X-Sync-Signature").Single();
+            Assert.Equal("1798500000", ts);
+            Assert.True(seenNonces.Add(nonce), "每次请求 Nonce 必须唯一");
+
+            string pathAndQuery = req.RequestUri!.PathAndQuery;
+            seenPaths.Add($"{req.Method.Method} {pathAndQuery}");
+            string expectedSig = AiToolSyncClient.ComputeSignatureHex(token, req.Method.Method, pathAndQuery, ts, nonce, body);
+            Assert.Equal(expectedSig, sig);
+
+            await Task.CompletedTask;
+
+            return (req.Method.Method, pathAndQuery) switch
+            {
+                ("GET", "/sync/v1/ping") => JsonResponse(HttpStatusCode.OK, """
+                    {"success":true,"data":{"ok":true,"clientId":"cli-1","clientName":"Desktop Win","scopes":["codex:read","codex:lease","codex:report","codex:usage"],"serverTime":"2026-12-29T06:00:00Z"}}
+                    """),
+                ("GET", "/sync/v1/codex/accounts") => JsonResponse(HttpStatusCode.OK, """
+                    {"success":true,"data":{"accounts":[{"id":"acct-1","displayName":"alice@example.com","email":"alice@example.com","accountId":"ws-1","planType":"plus","linkedSiteId":"site-1","isEnabled":true,"fiveHourUsedPercent":25.5,"weeklyUsedPercent":40.0}]}}
+                    """),
+                ("POST", "/sync/v1/codex/accounts/acct-1/lease") => JsonResponse(HttpStatusCode.OK, """
+                    {"success":true,"data":{"id":"acct-1","displayName":"alice@example.com","email":"alice@example.com","accountId":"ws-1","linkedSiteId":"site-1","accessToken":"at-1","refreshToken":"rt-1","idToken":"id-1","refreshed":true}}
+                    """),
+                ("POST", "/sync/v1/codex/accounts/acct-1/refresh-quota") => JsonResponse(HttpStatusCode.OK, """
+                    {"success":true,"data":{"accountId":"acct-1","planType":"plus","fiveHourUsedPercent":12.0,"weeklyUsedPercent":33.0,"windows":[{"id":"five-hour","label":"5H","usedPercent":12.0,"resetLabel":"3h 20m"}],"checkedAt":"2026-12-29T06:01:00Z"}}
+                    """),
+                ("POST", "/sync/v1/codex/accounts/acct-1/report-credential") => JsonResponse(HttpStatusCode.OK, """
+                    {"success":true,"data":{"updated":true,"siteSynced":true}}
+                    """),
+                ("POST", "/sync/v1/codex/usage-logs") => JsonResponse(HttpStatusCode.OK, """
+                    {"success":true,"data":{"inserted":2,"duplicates":1,"skipped":0}}
+                    """),
+                ("POST", "/sync/v1/codex/accounts/acct-conflict/report-credential") => JsonResponse(HttpStatusCode.Conflict, """
+                    {"success":false,"errorCode":"credential_conflict","message":"server token is newer"}
+                    """),
+                ("POST", "/sync/v1/codex/accounts/acct-502/lease") => new HttpResponseMessage(HttpStatusCode.BadGateway)
+                {
+                    Content = new StringContent("<html>Bad Gateway</html>", Encoding.UTF8, "text/html"),
+                },
+                _ => JsonResponse(HttpStatusCode.NotFound, """{"success":false,"message":"not found"}"""),
+            };
+        });
+
+        using var httpClient = new HttpClient(handler);
+        var client = new AiToolSyncClient(() => httpClient, () => fixedNow);
+
+        // 非法令牌必须在发请求前被拦截
+        await Assert.ThrowsAsync<AiToolSyncException>(() => client.PingAsync(baseUrl, "atsync_missing_dot"));
+        await Assert.ThrowsAsync<AiToolSyncException>(() => client.PingAsync(baseUrl, "badtoken.secret"));
+        await Assert.ThrowsAsync<AiToolSyncException>(() => client.PingAsync("http://aitool.example.test:5029", token));
+        Assert.Equal(0, requestCount);
+
+        var ping = await client.PingAsync(baseUrl, token, "cli-1");
+        Assert.True(ping.Ok);
+        Assert.Equal("cli-1", ping.ClientId);
+        Assert.Equal("Desktop Win", ping.ClientName);
+
+        var accounts = await client.ListCodexAccountsAsync(baseUrl, token, "cli-1");
+        Assert.Single(accounts);
+        Assert.Equal("acct-1", accounts[0].Id);
+        Assert.Equal(25.5, accounts[0].FiveHourUsedPercent);
+
+        var lease = await client.LeaseCodexCredentialAsync(baseUrl, token, "cli-1", "acct-1", forceRefresh: true);
+        Assert.Equal("at-1", lease.AccessToken);
+        Assert.True(lease.Refreshed);
+
+        var quota = await client.RefreshCodexQuotaAsync(baseUrl, token, "cli-1", "acct-1");
+        Assert.Equal("acct-1", quota.AccountId);
+        Assert.Equal(12.0, quota.FiveHourUsedPercent);
+        Assert.Single(quota.Windows);
+
+        var reported = await client.ReportCodexCredentialAsync(baseUrl, token, "cli-1", "acct-1", "rt-old", "at-new", "rt-new", "id-new", "2026-12-29T06:00:00Z");
+        Assert.True(reported.Updated);
+        Assert.True(reported.SiteSynced);
+
+        var ingest = await client.UploadCodexUsageLogsAsync(baseUrl, token, "cli-1", new[]
+        {
+            new SyncUsageEntryDto { EventKey = "resp:1", AccountId = "acct-1", Model = "gpt-5.4", InputTokens = 10, OutputTokens = 5, TotalTokens = 15, RequestedAt = "2026-12-29T06:00:00Z" },
+        });
+        Assert.Equal(2, ingest.Inserted);
+        Assert.Equal(1, ingest.Duplicates);
+
+        // 409 JSON 错误应完整透传 StatusCode 和 ErrorCode
+        var conflictEx = await Assert.ThrowsAsync<AiToolSyncException>(() =>
+            client.ReportCodexCredentialAsync(baseUrl, token, "cli-1", "acct-conflict", "rt-stale", "at-x", "rt-x", "id-x", null));
+        Assert.Equal(409, conflictEx.StatusCode);
+        Assert.Equal("credential_conflict", conflictEx.ErrorCode);
+
+        // 非 JSON 502 错误体应按 HTTP 状态码报错
+        var gatewayEx = await Assert.ThrowsAsync<AiToolSyncException>(() =>
+            client.LeaseCodexCredentialAsync(baseUrl, token, "cli-1", "acct-502"));
+        Assert.Equal(502, gatewayEx.StatusCode);
+        Assert.Contains("502", gatewayEx.Message);
+    }
+
+    [Fact]
+    public async Task CodexLocalSwitchService_CleansCustomConfig_WritesAuthJson_AndTracksTimelineAcrossSwitches()
+    {
+        string configToml = """
+            model = "gpt-6.1-terra"
+            personality = "pragmatic"
+            model_provider = "custom"
+            model_catalog_json = 'C:\Users\demo\.codex\cc-switch-model-catalog.json'
+
+            [model_providers.custom]
+            name = "custom"
+            base_url = "http://192.168.1.10:5029/v1"
+
+            [model_providers.magpie]
+            name = "magpie"
+            base_url = "http://127.0.0.1:8888/v1"
+
+            [mcp_servers.panel]
+            url = "http://192.168.1.10:8033/mcp"
+            """;
+        File.WriteAllText(Path.Combine(_codexHome, "config.toml"), configToml);
+
+        var switcher = new CodexLocalSwitchService(_tempDir, _codexHome);
+        Assert.False(switcher.InspectConfigStatus().IsPureOfficial);
+
+        var cfg = new AppConfig();
+        var leaseA = new SyncCodexLeaseDto
+        {
+            Id = "11111111-1111-1111-1111-111111111111",
+            LinkedSiteId = "22222222-2222-2222-2222-222222222222",
+            DisplayName = "alice@example.com (plus)",
+            Email = "alice@example.com",
+            AccountId = "ws-001",
+            AccessToken = "at-official-1",
+            RefreshToken = "rt-official-1",
+            IdToken = "id-official-1",
+        };
+
+        var result = await switcher.ApplyLeaseAsync(leaseA, cfg, ensureOfficialConfig: true, restartRunningDesktopIfNeeded: false);
+        Assert.True(result.Success);
+        Assert.True(result.ConfigCleaned);
+        Assert.False(result.RelaunchedDesktop);
+        Assert.True(switcher.InspectConfigStatus().IsPureOfficial);
+
+        string cleanedToml = File.ReadAllText(switcher.ConfigTomlPath);
+        Assert.DoesNotContain("model_provider", cleanedToml);
+        Assert.DoesNotContain("model_providers.custom", cleanedToml);
+        Assert.DoesNotContain("model_providers.magpie", cleanedToml);
+        Assert.DoesNotContain("gpt-6.1-terra", cleanedToml);
+        Assert.Contains("personality = \"pragmatic\"", cleanedToml);
+        Assert.Contains("[mcp_servers.panel]", cleanedToml);
+
+        var auth = switcher.ReadCurrentAuth();
+        Assert.NotNull(auth);
+        Assert.Equal("chatgpt", auth!.AuthMode);
+        Assert.Equal("at-official-1", auth.Tokens!.AccessToken);
+        Assert.Equal("rt-official-1", auth.Tokens.RefreshToken);
+        Assert.Equal("ws-001", auth.Tokens.AccountId);
+
+        // 时间线多账号交替归属验证（A @ T0 -> B @ T1 -> A @ T2）
+        var t0 = new DateTimeOffset(2026, 12, 29, 1, 0, 0, TimeSpan.Zero);
+        var t1 = new DateTimeOffset(2026, 12, 29, 2, 0, 0, TimeSpan.Zero);
+        var t2 = new DateTimeOffset(2026, 12, 29, 3, 0, 0, TimeSpan.Zero);
+        var timelineSwitcher = new CodexLocalSwitchService(Path.Combine(_tempDir, "tl"), _codexHome);
+        timelineSwitcher.RecordTimelineEntry(new CodexTimelineEntry { SwitchedAtUtc = t0, AiToolAccountId = "acct-A", LinkedSiteId = "site-A", WorkspaceAccountId = "ws-A" });
+        timelineSwitcher.RecordTimelineEntry(new CodexTimelineEntry { SwitchedAtUtc = t1, AiToolAccountId = "acct-B", LinkedSiteId = "site-B", WorkspaceAccountId = "ws-B" });
+        timelineSwitcher.RecordTimelineEntry(new CodexTimelineEntry { SwitchedAtUtc = t2, AiToolAccountId = "acct-A", LinkedSiteId = "site-A", WorkspaceAccountId = "ws-A" });
+
+        Assert.Equal("acct-A", timelineSwitcher.ResolveAccountAt(t0.AddMinutes(15), "ws-A")?.AiToolAccountId);
+        Assert.Equal("acct-B", timelineSwitcher.ResolveAccountAt(t1.AddMinutes(15), "ws-B")?.AiToolAccountId);
+        Assert.Equal("acct-A", timelineSwitcher.ResolveAccountAt(t2.AddMinutes(15), "ws-A")?.AiToolAccountId);
+        // 即使事件发生在 B 期间，若 session 携带明确 ws-A，也能兜底归属到 ws-A
+        Assert.Equal("acct-A", timelineSwitcher.ResolveAccountAt(t1.AddMinutes(15), "ws-A")?.AiToolAccountId);
+    }
+
+    [Fact]
+    public void CodexUsageCollector_ParsesZstdRollout_ConvertsTokenSemantics_SkipsCustom_AndHandlesIdleAndTopLevelEffort()
+    {
+        var switcher = new CodexLocalSwitchService(_tempDir, _codexHome);
+        var switchTime = new DateTimeOffset(2026, 12, 29, 4, 0, 0, TimeSpan.Zero);
+        switcher.RecordTimelineEntry(new CodexTimelineEntry
+        {
+            SwitchedAtUtc = switchTime,
+            AiToolAccountId = "11111111-1111-1111-1111-111111111111",
+            LinkedSiteId = "22222222-2222-2222-2222-222222222222",
+            Email = "alice@example.com",
+            WorkspaceAccountId = "ws-001",
+            LastKnownAccessToken = "at-1",
+            LastKnownRefreshToken = "rt-1",
+        });
+
+        string sessDir = Path.Combine(_codexHome, "sessions", "2026", "12", "29");
+        Directory.CreateDirectory(sessDir);
+
+        // 1. Official zstd rollout with collaboration_mode + a second turn using top-level "effort"
+        string officialJsonl = string.Join('\n', new[]
+        {
+            """{"timestamp":"2026-12-29T04:05:00.000Z","ordinal":0,"type":"session_meta","payload":{"session_id":"sess-official","model_provider":"openai","account_id":"ws-001"}}""",
+            """{"timestamp":"2026-12-29T04:05:01.000Z","ordinal":1,"type":"turn_context","payload":{"turn_id":"turn-1","model":"gpt-5.4","collaboration_mode":{"settings":{"model":"gpt-5.4","reasoning_effort":"high"}}}}""",
+            """{"timestamp":"2026-12-29T04:05:01.000Z","ordinal":2,"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-1"}}""",
+            """{"timestamp":"2026-12-29T04:05:06.500Z","ordinal":10,"type":"token_usage_record","payload":{"thread_id":"sess-official","turn_id":"turn-1","response_id":"resp_abc123","usage":{"input_tokens":27625,"cached_input_tokens":19328,"output_tokens":160,"total_tokens":27785}}}""",
+            """{"timestamp":"2026-12-29T04:05:07.000Z","ordinal":12,"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","duration_ms":6000,"time_to_first_token_ms":1450}}""",
+            """{"timestamp":"2026-12-29T04:06:00.000Z","ordinal":13,"type":"turn_context","payload":{"turn_id":"turn-2","model":"gpt-5.4-mini","effort":"xhigh"}}""",
+            """{"timestamp":"2026-12-29T04:06:02.000Z","ordinal":14,"type":"token_usage_record","payload":{"thread_id":"sess-official","turn_id":"turn-2","response_id":"resp_effort2","usage":{"input_tokens":500,"cached_input_tokens":100,"output_tokens":50,"total_tokens":550}}}""",
+        });
+        string zstFile = Path.Combine(sessDir, "rollout-2026-12-29T12-05-00-sess-official.jsonl.zst");
+        using (var comp = new Compressor())
+        {
+            File.WriteAllBytes(zstFile, comp.Wrap(Encoding.UTF8.GetBytes(officialJsonl)).ToArray());
+        }
+
+        // 2. Custom & magpie provider rollouts -> must be ignored immediately on session_meta
+        string customJsonl = string.Join('\n', new[]
+        {
+            """{"timestamp":"2026-12-29T04:06:00.000Z","ordinal":0,"type":"session_meta","payload":{"session_id":"sess-custom","model_provider":"custom"}}""",
+            """{"timestamp":"2026-12-29T04:06:05.000Z","ordinal":5,"type":"token_usage_record","payload":{"thread_id":"sess-custom","turn_id":"turn-c","response_id":"resp_custom_skip","usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":50,"total_tokens":1050}}}""",
+        });
+        File.WriteAllText(Path.Combine(sessDir, "rollout-2026-12-29T12-06-00-sess-custom.jsonl"), customJsonl);
+
+        // 3. 205 failed turns in thread_history_1.sqlite -> DESC LIMIT 200 must capture the newest (#205)
+        string stateDb = Path.Combine(_codexHome, "state_5.sqlite");
+        using (var conn = new SqliteConnection($"Data Source={stateDb}"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT, model TEXT, reasoning_effort TEXT, creator_account_id TEXT);
+                INSERT INTO threads VALUES ('sess-official', 'openai', 'gpt-5.4', 'high', 'ws-001');
+                """;
+            cmd.ExecuteNonQuery();
+        }
+        string histDb = Path.Combine(_codexHome, "thread_history_1.sqlite");
+        using (var conn = new SqliteConnection($"Data Source={histDb}"))
+        {
+            conn.Open();
+            using var tx = conn.BeginTransaction();
+            using (var create = conn.CreateCommand())
+            {
+                create.CommandText = "CREATE TABLE thread_turns (thread_id TEXT, turn_id TEXT, status TEXT, error_json TEXT, started_at INTEGER, completed_at INTEGER, duration_ms INTEGER);";
+                create.ExecuteNonQuery();
+            }
+            long baseTs = new DateTimeOffset(2026, 12, 29, 4, 10, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+            using var ins = conn.CreateCommand();
+            ins.CommandText = "INSERT INTO thread_turns VALUES ('sess-official', $tid, 'failed', '{\"message\":\"rate limit\",\"codexErrorInfo\":{\"httpConnectionFailed\":{\"httpStatusCode\":429}}}', $s, $e, 2000);";
+            var pTid = ins.Parameters.Add("$tid", SqliteType.Text);
+            var pS = ins.Parameters.Add("$s", SqliteType.Integer);
+            var pE = ins.Parameters.Add("$e", SqliteType.Integer);
+            for (int i = 1; i <= 205; i++)
+            {
+                pTid.Value = $"turn-fail-{i:D3}";
+                pS.Value = baseTs + i - 2;
+                pE.Value = baseTs + i;
+                ins.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+
+        var collector = new CodexUsageCollector(_tempDir, switcher, _codexHome);
+        var collected = collector.CollectNewEvents();
+        Assert.Equal(202, collected.NewlyQueued); // 2 token_usage_records + 200 newest failed turns
+
+        var batch = collector.PeekPendingBatch(250);
+        var okEvent = batch.Single(e => e.EventKey == "resp:resp_abc123");
+        Assert.Equal("11111111-1111-1111-1111-111111111111", okEvent.AccountId);
+        Assert.Equal("22222222-2222-2222-2222-222222222222", okEvent.LinkedSiteId);
+        Assert.Equal("gpt-5.4", okEvent.Model);
+        Assert.Equal("high", okEvent.ReasoningEffort);
+        Assert.Equal(8297, okEvent.InputTokens); // 27625 - 19328
+        Assert.Equal(19328, okEvent.CachedTokens);
+        Assert.Equal(160, okEvent.OutputTokens);
+        Assert.Equal(27785, okEvent.TotalTokens);
+        Assert.Equal(1450, okEvent.FirstTokenLatencyMs);
+        Assert.Equal(6000, okEvent.TotalDurationMs);
+
+        var topEffortEvent = batch.Single(e => e.EventKey == "resp:resp_effort2");
+        Assert.Equal("gpt-5.4-mini", topEffortEvent.Model);
+        Assert.Equal("xhigh", topEffortEvent.ReasoningEffort);
+        Assert.Equal(400, topEffortEvent.InputTokens);
+
+        Assert.Contains(batch, e => e.EventKey == "turn-err:sess-official:turn-fail-205" && e.Status == "fail" && e.HttpStatusCode == 429);
+        Assert.DoesNotContain(batch, e => e.EventKey == "turn-err:sess-official:turn-fail-001");
+
+        // Acknowledge all & verify cursor file is NOT rewritten on idle re-collect
+        collector.AcknowledgeUploaded(batch.Select(e => e.EventKey));
+        Assert.Equal(0, collector.PendingCount);
+
+        string cursorPath = Path.Combine(_tempDir, "codex-usage-cursor.json");
+        var sentinelTime = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(cursorPath, sentinelTime);
+
+        var second = collector.CollectNewEvents();
+        Assert.Equal(0, second.NewlyQueued);
+        Assert.Equal(sentinelTime, File.GetLastWriteTimeUtc(cursorPath));
+    }
+
+    [Fact]
+    public async Task BackgroundWorker_ReportsLocalRotation_Heals409Conflict_AndIgnoresForeignWorkspace()
+    {
+        const string token = "atsync_key001.secretvalue999";
+        const string baseUrl = "http://127.0.0.1:5029";
+
+        var switcher = new CodexLocalSwitchService(_tempDir, _codexHome);
+        var collector = new CodexUsageCollector(_tempDir, switcher, _codexHome);
+        var cfg = new AppConfig
+        {
+            AiToolSync = new AiToolSyncConfig
+            {
+                Enabled = true,
+                BaseUrl = baseUrl,
+                ClientId = "cli-worker",
+                ProtectedSyncToken = SyncTokenProtector.Protect(token),
+                AutoReportCredentialRotation = true,
+                AutoUploadCodexUsage = false,
+            },
+        };
+
+        await switcher.ApplyLeaseAsync(new SyncCodexLeaseDto
+        {
+            Id = "acct-rot",
+            LinkedSiteId = "site-rot",
+            Email = "rot@example.com",
+            AccountId = "ws-rot",
+            AccessToken = "at-v1",
+            RefreshToken = "rt-v1",
+            IdToken = "id-v1",
+        }, cfg, ensureOfficialConfig: false, restartRunningDesktopIfNeeded: false);
+
+        var reportedPayloads = new List<string>();
+        bool simulateConflict = false;
+        int leaseCount = 0;
+
+        using var handler = new StubHttpHandler(async (req, body) =>
+        {
+            await Task.CompletedTask;
+            string bodyText = Encoding.UTF8.GetString(body);
+            if (req.RequestUri!.AbsolutePath == "/sync/v1/codex/accounts/acct-rot/report-credential")
+            {
+                reportedPayloads.Add(bodyText);
+                if (simulateConflict)
+                {
+                    return JsonResponse(HttpStatusCode.Conflict, """
+                        {"success":false,"errorCode":"credential_conflict","message":"stale refresh token"}
+                        """);
+                }
+                return JsonResponse(HttpStatusCode.OK, """{"success":true,"data":{"updated":true,"siteSynced":true}}""");
+            }
+            if (req.RequestUri.AbsolutePath == "/sync/v1/codex/accounts/acct-rot/lease")
+            {
+                leaseCount++;
+                return JsonResponse(HttpStatusCode.OK, """
+                    {"success":true,"data":{"id":"acct-rot","displayName":"rot@example.com","email":"rot@example.com","accountId":"ws-rot","linkedSiteId":"site-rot","accessToken":"at-server-v4","refreshToken":"rt-server-v4","idToken":"id-server-v4","refreshed":false}}
+                    """);
+            }
+            return JsonResponse(HttpStatusCode.NotFound, """{"success":false,"message":"unexpected"}""");
+        });
+
+        using var httpClient = new HttpClient(handler);
+        var syncClient = new AiToolSyncClient(() => httpClient);
+        int configSaves = 0;
+        using var worker = new CodexSyncBackgroundWorker(() => cfg, _ => configSaves++, syncClient, switcher, collector);
+
+        // 1. 无变化时不回推
+        var r0 = await worker.RunSyncOnceAsync();
+        Assert.Null(r0.Error);
+        Assert.Empty(reportedPayloads);
+
+        // 2. 模拟本地 Codex 刷新了 token (v1 -> v2) -> 应携带 previousRefreshToken="rt-v1" 回推
+        WriteAuthFile(switcher.AuthJsonPath, "ws-rot", "at-v2", "rt-v2", "id-v2");
+        var r1 = await worker.RunSyncOnceAsync();
+        Assert.Null(r1.Error);
+        Assert.Single(reportedPayloads);
+        Assert.Contains("\"previousRefreshToken\":\"rt-v1\"", reportedPayloads[0]);
+        Assert.Contains("\"refreshToken\":\"rt-v2\"", reportedPayloads[0]);
+
+        // 再次运行不应重复回推
+        await worker.RunSyncOnceAsync();
+        Assert.Single(reportedPayloads);
+
+        // 3. 模拟本地又刷新 (v2 -> v3)，但服务端已抢先刷新返回 409 credential_conflict -> 应自动拉取服务端权威 v4 覆盖本地
+        simulateConflict = true;
+        WriteAuthFile(switcher.AuthJsonPath, "ws-rot", "at-v3", "rt-v3", "id-v3");
+        var r2 = await worker.RunSyncOnceAsync();
+        Assert.Null(r2.Error);
+        Assert.Equal(2, reportedPayloads.Count);
+        Assert.Equal(1, leaseCount);
+        Assert.Equal(1, configSaves);
+        var healedAuth = switcher.ReadCurrentAuth();
+        Assert.Equal("at-server-v4", healedAuth?.Tokens?.AccessToken);
+        Assert.Equal("rt-server-v4", healedAuth?.Tokens?.RefreshToken);
+
+        // 4. 用户手动切到未托管的其他 workspace -> 严禁误回推
+        simulateConflict = false;
+        WriteAuthFile(switcher.AuthJsonPath, "ws-foreign-unmanaged", "at-foreign", "rt-foreign", "id-foreign");
+        await worker.RunSyncOnceAsync();
+        Assert.Equal(2, reportedPayloads.Count);
+    }
+
+    [Fact]
+    public async Task BackgroundWorker_UsageBatching_RetainsOnOfflineFailure_AndRecoversAfterRestart()
+    {
+        const string token = "atsync_key002.secretvalue888";
+        const string baseUrl = "http://127.0.0.1:5029";
+
+        var switcher = new CodexLocalSwitchService(_tempDir, _codexHome);
+        var baseTime = DateTimeOffset.UtcNow.AddMinutes(-5);
+        switcher.RecordTimelineEntry(new CodexTimelineEntry
+        {
+            SwitchedAtUtc = baseTime,
+            AiToolAccountId = "acct-batch",
+            LinkedSiteId = "site-batch",
+            Email = "batch@example.com",
+            WorkspaceAccountId = "ws-batch",
+            LastKnownAccessToken = "at-b",
+            LastKnownRefreshToken = "rt-b",
+        });
+
+        // 写入 120 条官方 token_usage_record（跨 2 批：100 + 20）
+        string sessDir = Path.Combine(_codexHome, "sessions", "2026", "12", "29");
+        Directory.CreateDirectory(sessDir);
+        var lines = new List<string>
+        {
+            JsonSerializer.Serialize(new
+            {
+                timestamp = baseTime.AddSeconds(1).ToString("O"),
+                ordinal = 0,
+                type = "session_meta",
+                payload = new { session_id = "sess-b", model_provider = "openai", account_id = "ws-batch" },
+            }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = baseTime.AddSeconds(2).ToString("O"),
+                ordinal = 1,
+                type = "turn_context",
+                payload = new { turn_id = "t-b", model = "gpt-5.4", effort = "medium" },
+            }),
+        };
+        for (int i = 1; i <= 120; i++)
+        {
+            lines.Add(JsonSerializer.Serialize(new
+            {
+                timestamp = baseTime.AddSeconds(10 + i).ToString("O"),
+                ordinal = i + 1,
+                type = "token_usage_record",
+                payload = new
+                {
+                    thread_id = "sess-b",
+                    turn_id = "t-b",
+                    response_id = $"resp_batch_{i:D3}",
+                    usage = new { input_tokens = 1000, cached_input_tokens = 200, output_tokens = 50, total_tokens = 1050 },
+                },
+            }));
+        }
+        File.WriteAllLines(Path.Combine(sessDir, "rollout-batch.jsonl"), lines);
+
+        var cfg = new AppConfig
+        {
+            AiToolSync = new AiToolSyncConfig
+            {
+                Enabled = true,
+                BaseUrl = baseUrl,
+                ProtectedSyncToken = SyncTokenProtector.Protect(token),
+                AutoReportCredentialRotation = false,
+                AutoUploadCodexUsage = true,
+            },
+        };
+
+        bool serverOnline = false;
+        var uploadedBatches = new List<int>();
+        using var handler = new StubHttpHandler(async (req, body) =>
+        {
+            await Task.CompletedTask;
+            if (!serverOnline)
+                return JsonResponse(HttpStatusCode.ServiceUnavailable, """{"success":false,"message":"maintenance"}""");
+
+            using var doc = JsonDocument.Parse(body);
+            int count = doc.RootElement.GetProperty("entries").GetArrayLength();
+            uploadedBatches.Add(count);
+            return JsonResponse(HttpStatusCode.OK, JsonSerializer.Serialize(new
+            {
+                success = true,
+                data = new { inserted = count, duplicates = 0, skipped = 0 },
+            }));
+        });
+        using var httpClient = new HttpClient(handler);
+        var syncClient = new AiToolSyncClient(() => httpClient);
+
+        // 1. 服务端离线 -> 120 条应暂存在待传队列并持久化落盘
+        var collector1 = new CodexUsageCollector(_tempDir, switcher, _codexHome);
+        using (var worker1 = new CodexSyncBackgroundWorker(() => cfg, null, syncClient, switcher, collector1))
+        {
+            var offlineRes = await worker1.RunSyncOnceAsync();
+            Assert.NotNull(offlineRes.Error);
+            Assert.Equal(0, offlineRes.Uploaded);
+            Assert.Equal(120, offlineRes.Pending);
+        }
+
+        // 2. 模拟重启后从磁盘恢复待传队列，且服务端恢复在线 -> 应自动按 100 + 20 分批补传
+        serverOnline = true;
+        var collector2 = new CodexUsageCollector(_tempDir, switcher, _codexHome);
+        Assert.Equal(120, collector2.PendingCount);
+        using (var worker2 = new CodexSyncBackgroundWorker(() => cfg, null, syncClient, switcher, collector2))
+        {
+            var onlineRes = await worker2.RunSyncOnceAsync();
+            Assert.Null(onlineRes.Error);
+            Assert.Equal(120, onlineRes.Uploaded);
+            Assert.Equal(0, onlineRes.Pending);
+            Assert.Equal(new[] { 100, 20 }, uploadedBatches);
+            Assert.Equal(120, worker2.GetStatus().TotalUploadedCount);
+
+            // 再次运行零重复上传
+            var repeatRes = await worker2.RunSyncOnceAsync();
+            Assert.Equal(0, repeatRes.Uploaded);
+            Assert.Equal(0, repeatRes.Pending);
+            Assert.Equal(2, uploadedBatches.Count);
+        }
+    }
+
+    [Fact]
+    public async Task GoogleSync_PreservesLegacyFingerprint_SwitchesWithIsolatedFingerprint_AndUploadsUsageIdempotently()
+    {
+        const string token = "atsync_gkey001.googlesecretvalue123";
+        const string baseUrl = "http://127.0.0.1:5029";
+
+        var accountStore = new AccountStore(_tempDir);
+        var legacyFp = new DeviceProfile(
+            "11112222-3333-4444-5555-666677778888",
+            new string('a', 64),
+            "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+            "{ABCDEF12-3456-7890-ABCD-EF1234567890}");
+        accountStore.Save(new Account
+        {
+            Email = "legacy@example.com",
+            Name = "Legacy Account",
+            DeviceProfile = legacyFp,
+            Token = new TokenData { Email = "legacy@example.com", RefreshToken = "old-rt" },
+        });
+
+        string? boundFingerprintOnServer = null;
+        bool? sawExclusiveDesktop = null;
+        var uploadedGoogleKeys = new List<string>();
+
+        using var handler = new StubHttpHandler(async (req, body) =>
+        {
+            await Task.CompletedTask;
+            string path = req.RequestUri!.AbsolutePath;
+            string bodyText = Encoding.UTF8.GetString(body);
+            if (req.Method == HttpMethod.Post && path == "/sync/v1/google/accounts/g-legacy/bind-device-profile")
+            {
+                using var doc = JsonDocument.Parse(bodyText);
+                boundFingerprintOnServer = doc.RootElement.GetProperty("deviceProfile").GetProperty("machineId").GetString();
+                return JsonResponse(HttpStatusCode.OK, JsonSerializer.Serialize(new
+                {
+                    success = true,
+                    data = new { updated = true, deviceProfileFingerprint = "11112222" },
+                }));
+            }
+            if (req.Method == HttpMethod.Post && path == "/sync/v1/google/accounts/g-legacy/lease")
+            {
+                using var doc = JsonDocument.Parse(bodyText);
+                sawExclusiveDesktop = doc.RootElement.GetProperty("exclusiveDesktop").GetBoolean();
+                return JsonResponse(HttpStatusCode.OK, JsonSerializer.Serialize(new
+                {
+                    success = true,
+                    data = new
+                    {
+                        id = "g-legacy",
+                        displayName = "Legacy Account",
+                        email = "legacy@example.com",
+                        accountKind = "Antigravity",
+                        projectId = "proj-legacy",
+                        subscriptionTier = "pro",
+                        linkedSiteId = "site-g-legacy",
+                        accessToken = "gat-fresh-token",
+                        refreshToken = "grt-fresh-token",
+                        tokenExpiresAt = DateTimeOffset.UtcNow.AddMinutes(55).ToString("O"),
+                        refreshed = true,
+                        deviceProfile = new
+                        {
+                            machineId = legacyFp.MachineId,
+                            macMachineId = legacyFp.MacMachineId,
+                            devDeviceId = legacyFp.DevDeviceId,
+                            sqmId = legacyFp.SqmId,
+                        },
+                        proxyEnabled = false,
+                        proxyDisabledByLease = true,
+                    },
+                }));
+            }
+            if (req.Method == HttpMethod.Post && path == "/sync/v1/google/usage-logs")
+            {
+                using var doc = JsonDocument.Parse(bodyText);
+                foreach (var el in doc.RootElement.GetProperty("entries").EnumerateArray())
+                    uploadedGoogleKeys.Add(el.GetProperty("eventKey").GetString() ?? "");
+                int n = doc.RootElement.GetProperty("entries").GetArrayLength();
+                return JsonResponse(HttpStatusCode.OK, JsonSerializer.Serialize(new
+                {
+                    success = true,
+                    data = new { inserted = n, duplicates = 0, skipped = 0 },
+                }));
+            }
+            return JsonResponse(HttpStatusCode.NotFound, """{"success":false,"message":"not found"}""");
+        });
+
+        using var httpClient = new HttpClient(handler);
+        var syncClient = new AiToolSyncClient(() => httpClient);
+        var googleSwitcher = new GoogleAiToolSwitchService(_tempDir);
+        var cfg = new AppConfig
+        {
+            AiToolSync = new AiToolSyncConfig
+            {
+                Enabled = true,
+                BaseUrl = baseUrl,
+                ProtectedSyncToken = SyncTokenProtector.Protect(token),
+                AutoUploadCodexUsage = false,
+                AutoReportCredentialRotation = false,
+                AutoUploadGoogleUsage = true,
+                ExclusiveDesktopGoogleLease = true,
+            },
+        };
+
+        // 1. 预保留本地老号原指纹上报 AI-Tool（防止老号被分配新指纹）
+        var remoteDto = new SyncGoogleAccountDto
+        {
+            Id = "g-legacy",
+            Email = "legacy@example.com",
+            HasDeviceProfile = false,
+            IsEnabled = true,
+        };
+        bool preserved = await googleSwitcher.TryPreserveLegacyLocalFingerprintAsync(
+            remoteDto, accountStore, syncClient, baseUrl, token, null);
+        Assert.True(preserved);
+        Assert.Equal(legacyFp.MachineId, boundFingerprintOnServer);
+
+        // 2. 申请桌面独占租约并执行安全切号（验证严格顺序：关闭运行中客户端 → 写独立指纹 → 写凭据 → 重启）
+        var lease = await syncClient.LeaseGoogleCredentialAsync(baseUrl, token, null, "g-legacy", forceRefresh: false, exclusiveDesktop: true);
+        Assert.True(sawExclusiveDesktop);
+        Assert.True(lease.ProxyDisabledByLease);
+        Assert.False(lease.ProxyEnabled);
+
+        var fakeEnv = new RecordingSwitchEnvironment();
+        var switchService = new SwitchService(accountStore, cfg, new QuotaRefresher(), _tempDir, fakeEnv);
+        var switchRes = await googleSwitcher.ApplyLeaseAsync(lease, accountStore, switchService, cfg);
+        Assert.True(switchRes.Success, switchRes.Message);
+        Assert.True(switchRes.ProxyDisabledByLease);
+        Assert.Equal("11112222", switchRes.FingerprintShort);
+        Assert.Equal(legacyFp, fakeEnv.WrittenFingerprint);
+        Assert.Equal(new[] { "close:classic", "fingerprint", "vscdb:classic", "launch:classic" }, fakeEnv.Order);
+
+        // 3. 本机 Antigravity 请求日志通过后台守护器幂等回传至 /sync/v1/google/usage-logs
+        var sampleTime = DateTimeOffset.UtcNow.AddSeconds(1);
+        var codexSwitcher = new CodexLocalSwitchService(_tempDir, _codexHome);
+        var codexCollector = new CodexUsageCollector(_tempDir, codexSwitcher, _codexHome);
+        var googleCollector = new GoogleUsageCollector(_tempDir, googleSwitcher, _ => new[]
+        {
+            new LocalGoogleRequestSample(
+                "agy:req-100", "conv-abc", "gemini-4-hydrogen", "success", "",
+                1500, 4000, 320, 450, 2200, sampleTime),
+        });
+        using var worker = new CodexSyncBackgroundWorker(() => cfg, null, syncClient, codexSwitcher, codexCollector, googleCollector);
+        var run1 = await worker.RunSyncOnceAsync();
+        Assert.Null(run1.Error);
+        Assert.Equal(1, run1.Uploaded);
+        Assert.Equal(0, run1.Pending);
+        Assert.Contains("agy:req-100", uploadedGoogleKeys);
+        Assert.Equal(1, worker.GetStatus().GoogleTotalUploadedCount);
+
+        // 二次同步零重复
+        var run2 = await worker.RunSyncOnceAsync();
+        Assert.Equal(0, run2.Uploaded);
+        Assert.Single(uploadedGoogleKeys);
+    }
+
+    [Fact]
+    public async Task BackgroundWorker_ManualSync_ForceRefreshesGoogleSamples_AndAggregatesBothErrors()
+    {
+        const string token = "atsync_agg001.secretvalue999";
+        const string baseUrl = "http://127.0.0.1:5029";
+
+        var codexSwitcher = new CodexLocalSwitchService(_tempDir, _codexHome);
+        var googleSwitcher = new GoogleAiToolSwitchService(_tempDir);
+        var t0 = DateTimeOffset.UtcNow.AddMinutes(-2);
+
+        codexSwitcher.RecordTimelineEntry(new CodexTimelineEntry
+        {
+            SwitchedAtUtc = t0,
+            AiToolAccountId = "c-1",
+            LinkedSiteId = "cs-1",
+            Email = "c@example.com",
+            WorkspaceAccountId = "ws-c1",
+            LastKnownAccessToken = "at-c",
+            LastKnownRefreshToken = "rt-c",
+        });
+        googleSwitcher.RecordTimelineEntry(new GoogleSyncTimelineEntry
+        {
+            SwitchedAtUtc = t0,
+            AiToolAccountId = "g-1",
+            LinkedSiteId = "gs-1",
+            Email = "g@example.com",
+            DeviceProfileFingerprint = "deadbeef",
+        });
+
+        string sessDir = Path.Combine(_codexHome, "sessions", "2026", "12", "29");
+        Directory.CreateDirectory(sessDir);
+        File.WriteAllLines(Path.Combine(sessDir, "rollout-err.jsonl"), new[]
+        {
+            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(1).ToString("O"), ordinal = 0, type = "session_meta", payload = new { session_id = "s-err", model_provider = "openai", account_id = "ws-c1" } }),
+            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(5).ToString("O"), ordinal = 1, type = "token_usage_record", payload = new { thread_id = "s-err", turn_id = "t-err", response_id = "resp_err_1", usage = new { input_tokens = 100, cached_input_tokens = 0, output_tokens = 20, total_tokens = 120 } } }),
+        });
+
+        bool? sawForceRefresh = null;
+        var googleCollector = new GoogleUsageCollector(_tempDir, googleSwitcher, (_, force) =>
+        {
+            sawForceRefresh = force;
+            return new[]
+            {
+                new LocalGoogleRequestSample("agy:err-1", "conv-e", "gemini-4-hydrogen", "success", "", 50, 10, 20, 100, 300, t0.AddSeconds(10)),
+            };
+        });
+        var codexCollector = new CodexUsageCollector(_tempDir, codexSwitcher, _codexHome);
+
+        using var handler = new StubHttpHandler(async (req, _) =>
+        {
+            await Task.CompletedTask;
+            if (req.RequestUri!.AbsolutePath.Contains("/codex/"))
+                return JsonResponse(HttpStatusCode.BadGateway, """{"success":false,"message":"codex down"}""");
+            return JsonResponse(HttpStatusCode.Forbidden, """{"success":false,"message":"google scope missing","errorCode":"insufficient_scope"}""");
+        });
+        using var http = new HttpClient(handler);
+        var client = new AiToolSyncClient(() => http);
+
+        var cfg = new AppConfig
+        {
+            AiToolSync = new AiToolSyncConfig
+            {
+                Enabled = true,
+                BaseUrl = baseUrl,
+                ProtectedSyncToken = SyncTokenProtector.Protect(token),
+                AutoReportCredentialRotation = false,
+                AutoUploadCodexUsage = true,
+                AutoUploadGoogleUsage = true,
+            },
+        };
+
+        using var worker = new CodexSyncBackgroundWorker(() => cfg, null, client, codexSwitcher, codexCollector, googleCollector);
+        var res = await worker.RunSyncOnceAsync(forceRefreshSources: true);
+        Assert.True(sawForceRefresh);
+        Assert.Equal(2, res.Pending);
+        Assert.NotNull(res.Error);
+        Assert.Contains("codex down", res.Error);
+        Assert.Contains("google scope missing", res.Error);
+    }
+
+    [Fact]
+    public async Task CodexLocalSwitchService_RespectsRestartFlag_NeverPopsHiddenTrayWindow_AndIsolatesOverrideHome()
+    {
+        static SyncCodexLeaseDto MakeLease(string suffix) => new()
+        {
+            Id = $"acct-desk-{suffix}",
+            LinkedSiteId = $"site-desk-{suffix}",
+            DisplayName = $"user-{suffix}@example.com",
+            Email = $"user-{suffix}@example.com",
+            AccountId = $"ws-{suffix}",
+            AccessToken = $"at-{suffix}",
+            RefreshToken = $"rt-{suffix}",
+            IdToken = $"id-{suffix}",
+        };
+
+        void SeedCustomConfig() => File.WriteAllText(Path.Combine(_codexHome, "config.toml"), """
+            model_provider = "custom"
+            [model_providers.custom]
+            base_url = "http://127.0.0.1:5029/v1"
+            """);
+
+        var cfg = new AppConfig();
+
+        // 1. 即使 config.toml 被清理(cleaned=true) 且桌面端可见，restartRunningDesktopIfNeeded=false 绝不能强行重启或终止
+        SeedCustomConfig();
+        var visibleController = new RecordingCodexDesktopController(new CodexDesktopProcessState(true, true, @"C:\Mock\OpenAI.Codex\app\ChatGPT.exe"));
+        var switcherNoRestart = new CodexLocalSwitchService(_tempDir, _codexHome, visibleController);
+        var r1 = await switcherNoRestart.ApplyLeaseAsync(MakeLease("1"), cfg, ensureOfficialConfig: true, restartRunningDesktopIfNeeded: false);
+        Assert.True(r1.Success);
+        Assert.True(r1.ConfigCleaned);
+        Assert.False(r1.RelaunchedDesktop);
+        Assert.Equal(0, visibleController.RestartCalls);
+        Assert.Equal(0, visibleController.StopBackgroundCalls);
+        Assert.Contains("手动重启", r1.Message);
+
+        // 2. Codex Desktop 仅驻留在系统托盘（主窗口已关闭、不可见）：即使允许自动重启，也绝不拉起弹窗，仅静默结束旧托盘会话
+        SeedCustomConfig();
+        var trayOnlyController = new RecordingCodexDesktopController(new CodexDesktopProcessState(true, false, @"C:\Mock\OpenAI.Codex\app\ChatGPT.exe"));
+        var switcherTray = new CodexLocalSwitchService(_tempDir, _codexHome, trayOnlyController);
+        var r2 = await switcherTray.ApplyLeaseAsync(MakeLease("2"), cfg, ensureOfficialConfig: true, restartRunningDesktopIfNeeded: true);
+        Assert.True(r2.Success);
+        Assert.False(r2.RelaunchedDesktop);
+        Assert.Equal(0, trayOnlyController.RestartCalls);
+        Assert.Equal(1, trayOnlyController.StopBackgroundCalls);
+        Assert.Contains("未主动弹窗", r2.Message);
+
+        // 3. Codex Desktop 确实有可见窗口且允许自动重启：正常重启生效
+        var r3 = await switcherNoRestart.ApplyLeaseAsync(MakeLease("3"), cfg, ensureOfficialConfig: false, restartRunningDesktopIfNeeded: true);
+        Assert.True(r3.Success);
+        Assert.True(r3.RelaunchedDesktop);
+        Assert.Equal(1, visibleController.RestartCalls);
+        Assert.Equal(0, visibleController.StopBackgroundCalls);
+
+        // 4. Codex Desktop 完全未运行时：绝不主动启动
+        var notRunningController = new RecordingCodexDesktopController(new CodexDesktopProcessState(false, false, null));
+        var switcherStopped = new CodexLocalSwitchService(_tempDir, _codexHome, notRunningController);
+        var r4 = await switcherStopped.ApplyLeaseAsync(MakeLease("4"), cfg, ensureOfficialConfig: false, restartRunningDesktopIfNeeded: true);
+        Assert.True(r4.Success);
+        Assert.False(r4.RelaunchedDesktop);
+        Assert.Equal(0, notRunningController.RestartCalls);
+        Assert.Equal(0, notRunningController.StopBackgroundCalls);
+
+        // 5. 传入 codexHomeOverride（测试隔离目录）且未显式注入 controller 时，默认使用 NoOpCodexDesktopController，绝不碰宿主机进程
+        SeedCustomConfig();
+        var isolatedSwitcher = new CodexLocalSwitchService(_tempDir, _codexHome);
+        var r5 = await isolatedSwitcher.ApplyLeaseAsync(MakeLease("5"), cfg, ensureOfficialConfig: true, restartRunningDesktopIfNeeded: true);
+        Assert.True(r5.Success);
+        Assert.True(r5.ConfigCleaned);
+        Assert.False(r5.RelaunchedDesktop);
+    }
+
+    private sealed class RecordingCodexDesktopController(CodexDesktopProcessState state) : ICodexDesktopController
+    {
+        public int InspectCalls { get; private set; }
+        public int RestartCalls { get; private set; }
+        public int StopBackgroundCalls { get; private set; }
+
+        public CodexDesktopProcessState Inspect()
+        {
+            InspectCalls++;
+            return state;
+        }
+
+        public Task<bool> RestartAsync(string? runningExe, AppConfig config, CancellationToken ct)
+        {
+            RestartCalls++;
+            return Task.FromResult(true);
+        }
+
+        public Task<bool> StopBackgroundOnlyAsync(CancellationToken ct)
+        {
+            StopBackgroundCalls++;
+            return Task.FromResult(true);
+        }
+    }
+
+    private sealed class RecordingSwitchEnvironment : ISwitchEnvironment
+    {
+        public List<string> Order { get; } = new();
+        public DeviceProfile? WrittenFingerprint { get; private set; }
+
+        public InstalledClientsDiscovery DiscoverInstalled(AppConfig config) => new(
+            Classic: new ClientTargetDiscovery(ClientDetectionStatus.AutoDetected, @"C:\Mock\Antigravity\Antigravity.exe", new[] { @"C:\Mock\Antigravity\Antigravity.exe" }, "mock"),
+            Ide: new ClientTargetDiscovery(ClientDetectionStatus.NotFound, null, Array.Empty<string>(), "none"),
+            Cli: new ClientTargetDiscovery(ClientDetectionStatus.NotFound, null, Array.Empty<string>(), "none"));
+
+        public ProcessKiller.ClientStatus DetectRunning() => new(
+            IdeRunning: false,
+            ClassicRunning: true,
+            IdeUserDataDir: null,
+            IdeExePath: null,
+            ClassicExePath: @"C:\Mock\Antigravity\Antigravity.exe");
+
+        public bool FileExists(string? path) => !string.IsNullOrWhiteSpace(path);
+
+        public Task<int> CloseClientAsync(bool ideTarget, CancellationToken ct = default)
+        {
+            Order.Add(ideTarget ? "close:ide" : "close:classic");
+            return Task.FromResult(1);
+        }
+
+        public Task PostCloseSettleAsync(CancellationToken ct = default) => Task.CompletedTask;
+
+        public bool LaunchClient(string? exePath)
+        {
+            Order.Add("launch:classic");
+            return true;
+        }
+
+        public bool WriteKeyring(TokenData token) => true;
+
+        public bool WriteVscDb(string? exePath, string? userDataDir, bool ideTarget, Account account, VscDbInjector injector)
+        {
+            Order.Add(ideTarget ? "vscdb:ide" : "vscdb:classic");
+            return true;
+        }
+
+        public bool WriteFileCredentials(TokenData token, string keyringPayload) => true;
+        public bool WriteAgyCli(string keyringPayload) => true;
+
+        public void WriteDeviceFingerprint(DeviceFingerprintService fingerprints, DeviceProfile profile, VscDbInjector injector, string? exePath)
+        {
+            WrittenFingerprint = profile;
+            Order.Add("fingerprint");
+        }
+    }
+
+    private static void WriteAuthFile(string path, string workspaceId, string accessToken, string refreshToken, string idToken)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var doc = new CodexAuthDotJson
+        {
+            AuthMode = "chatgpt",
+            Tokens = new CodexAuthTokens
+            {
+                AccountId = workspaceId,
+                AccessToken = accessToken,
+                RefreshToken = refreshToken,
+                IdToken = idToken,
+            },
+            LastRefresh = DateTimeOffset.UtcNow.ToString("O"),
+        };
+        File.WriteAllText(path, JsonSerializer.Serialize(doc));
+    }
+
+    private static HttpResponseMessage JsonResponse(HttpStatusCode code, string json)
+        => new(code) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    private sealed class StubHttpHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, byte[], Task<HttpResponseMessage>> _handler;
+
+        public StubHttpHandler(Func<HttpRequestMessage, byte[], Task<HttpResponseMessage>> handler)
+            => _handler = handler;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            byte[] body = request.Content is null
+                ? Array.Empty<byte>()
+                : await request.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+            return await _handler(request, body).ConfigureAwait(false);
+        }
+    }
+}

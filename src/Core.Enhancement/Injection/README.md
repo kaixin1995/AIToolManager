@@ -8,7 +8,7 @@
 ## 最快维护与二次开发方式（两条捷径）
 
 ### 捷径 A：免重新编译「热覆盖目录」2 秒实时调试
-软件支持从 `%APPDATA%\AntigravityAccountManager\enhancement\scripts-override\` 优先加载同名脚本（支持只放 1 个修改后的文件，其余自动回退内置脚本）：
+软件支持从 `%APPDATA%\AIToolManager\enhancement\scripts-override\` 优先加载同名脚本（支持只放 1 个修改后的文件，其余自动回退内置脚本）：
 1. 修改本目录下的任意脚本（例如 `native-bindings.js` / `native-ui.js` / `native-panels.js` / `native-i18n.js`）；
 2. 运行 `.\scripts\adapt-antigravity.ps1 -HotDeploy`（或直接把文件拖进增强页里的「热覆盖目录」）；
 3. 在软件「Antigravity 增强」页点击右上角 **「重新注入」**，无需重新编译 C#、无需重启 Antigravity，2 秒看到实机效果；改坏了点 **「恢复内置」** 立刻回滚。

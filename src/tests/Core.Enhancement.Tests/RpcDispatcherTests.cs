@@ -446,7 +446,7 @@ public class RpcDispatcherTests : IDisposable
     [Fact]
     public async Task The_bundles_own_account_switching_is_retired()
     {
-        const string retired = "插件自带的切号已停用，请使用 Antigravity Account Manager 切换账号";
+        const string retired = "插件自带的切号已停用，请使用 AIToolManager 切换账号";
 
         // 脚本的切号面板会发出的每一种调用，无论开关状态如何都拒绝
         (string Method, (string Name, string Json)[] Fields)[] switchingCalls =
@@ -566,6 +566,51 @@ public class RpcDispatcherTests : IDisposable
         var changed = await Assert.ThrowsAsync<InvalidOperationException>(() => Handle("pricing.refresh"));
         Assert.Equal("官方价格页面格式已变化", changed.Message);
         Assert.Equal(9, ArgonInput(new PricingStore(_data, (_, _) => throw new InvalidOperationException("不应联网")).Get()));
+    }
+
+    [Fact]
+    public async Task Compact_state_preserves_metrics_slims_payload_and_tracks_incremental_appends()
+    {
+        JsonObject full = (await Handle("state", ("conversationId", "\"conv-1\""), ("execution", "{}")))!;
+        JsonObject compact = (await Handle("state", ("conversationId", "\"conv-1\""), ("execution", "{}"), ("compact", "true")))!;
+
+        AssertPageSafeState(compact);
+        // 关键指标与费用与全量模式严格一致
+        Assert.Equal(D(full["costUsd"]), D(compact["costUsd"]));
+        Assert.Equal(D(full["telemetry"]!["turnCount"]), D(compact["telemetry"]!["turnCount"]));
+        Assert.Equal(D(full["telemetry"]!["stepCount"]), D(compact["telemetry"]!["stepCount"]));
+        Assert.Equal(D(full["telemetry"]!["requestCount"]), D(compact["telemetry"]!["requestCount"]));
+        Assert.Equal(D(full["telemetry"]!["errorCount"]), D(compact["telemetry"]!["errorCount"]));
+        Assert.Equal(D(full["telemetry"]!["toolCount"]), D(compact["telemetry"]!["toolCount"]));
+        Assert.Equal(D(full["telemetry"]!["totalTokens"]), D(compact["telemetry"]!["totalTokens"]));
+
+        // 精简载荷仅保留最后一轮与最多 2 条轻量请求（避免 LOH 大数组膨胀）
+        Assert.Single(compact["turns"]!.AsArray());
+        Assert.Equal(2, D(compact["turns"]![0]!["turnNumber"]));
+        Assert.Empty(compact["turns"]![0]!["toolCalls"]!.AsArray());
+        Assert.Empty(compact["turns"]![0]!["toolGroups"]!.AsArray());
+        Assert.True(compact["requests"]!.AsArray().Count <= 2);
+
+        // LastState 仅保留主程序摘要，绝不长期持有整场历史 turns/requests
+        Assert.NotNull(_rpc.LastState);
+        Assert.Null(_rpc.LastState!["turns"]);
+        Assert.Null(_rpc.LastState["requests"]);
+        Assert.Equal("conv-1", _rpc.LastState["conversationId"]!.GetValue<string>());
+
+        // 模拟运行中向 transcript.jsonl 尾部追加新步骤与新轮次，验证增量偏移续读准确更新统计
+        string transcript = Path.Combine(_appData, "brain", "conv-1", ".system_generated", "logs", "transcript.jsonl");
+        string hugeOutput = new string('X', 20_000);
+        File.AppendAllText(transcript,
+            "\n" + """{"step_index":10,"type":"USER_INPUT","content":"<USER_REQUEST>第三轮测试</USER_REQUEST>","created_at":"2026-11-21T10:10:00.000Z"}""" +
+            "\n" + """{"step_index":11,"type":"PLANNER_RESPONSE","content":"正在处理","input_tokens":500,"cache_read_tokens":200,"output_tokens":80,"tool_calls":[{"name":"read_file","args":{"Path":"D:\\proj\\big.txt"}}],"created_at":"2026-11-21T10:10:01.000Z"}""" +
+            "\n" + "{\"step_index\":12,\"type\":\"GENERIC\",\"content\":\"Created At: 2026-11-21T10:10:01.000Z\\nCompleted At: 2026-11-21T10:10:02.000Z\\n" + hugeOutput + "\"}" +
+            "\n");
+
+        JsonObject afterAppend = (await Handle("state", ("conversationId", "\"conv-1\""), ("execution", "{}"), ("compact", "true")))!;
+        Assert.Equal(3, D(afterAppend["telemetry"]!["turnCount"]));
+        Assert.Equal(2, D(afterAppend["telemetry"]!["toolCount"]));
+        Assert.Equal(3, D(afterAppend["turns"]![0]!["turnNumber"]));
+        Assert.True(afterAppend.ToJsonString().Length < 8192, "精简 state 回复必须保持在几 KB 内");
     }
 
     private static JsonObject Request(string model, double input, double cache, double output, string? timestamp) => new()

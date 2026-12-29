@@ -86,6 +86,7 @@ public static class ProcessKiller
 
     private static readonly string[] ManagerPatterns =
     {
+        "aitoolmanager", "ai-tool-manager", "aitool_manager", "aitool manager",
         "antigravitymanager", "antigravity-manager", "antigravity_manager", "antigravity manager",
         "antigravitytools", "antigravity-tools", "antigravity_tools", "antigravity tools",
         "antigravitytool",
