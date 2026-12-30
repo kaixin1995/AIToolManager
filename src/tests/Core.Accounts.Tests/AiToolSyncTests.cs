@@ -393,6 +393,119 @@ public sealed class AiToolSyncTests : IDisposable
     }
 
     [Fact]
+    public void CodexUsageCollector_ComputesPerRequestDurationAndTtft_InLongMultiStepAgentTurn_WithAndWithoutLogsSqlite()
+    {
+        var switcher = new CodexLocalSwitchService(_tempDir, _codexHome);
+        var baseTime = new DateTimeOffset(2026, 12, 30, 8, 30, 0, TimeSpan.Zero);
+        switcher.RecordTimelineEntry(new CodexTimelineEntry
+        {
+            SwitchedAtUtc = baseTime,
+            AiToolAccountId = "11111111-1111-1111-1111-111111111111",
+            LinkedSiteId = "22222222-2222-2222-2222-222222222222",
+            Email = "alice@example.com",
+            WorkspaceAccountId = "ws-001",
+            LastKnownAccessToken = "at-1",
+            LastKnownRefreshToken = "rt-1",
+        });
+
+        string sessDir = Path.Combine(_codexHome, "sessions", "2026", "12", "30");
+        Directory.CreateDirectory(sessDir);
+
+        // 模拟一条持续 48 分钟的多步 Agent turn（含工具执行、并行工具乱序完成、有/无 Reasoning 的纯 tool_call 请求）
+        var t0 = new DateTimeOffset(2026, 12, 30, 8, 32, 45, 637, TimeSpan.Zero);
+        var r1UserDone = t0.AddMilliseconds(33);                   // 08:32:45.670
+        var r1ReasonStart = r1UserDone.AddMilliseconds(2093);      // TTFT = 2093ms
+        var r1ReasonDone = r1ReasonStart.AddMilliseconds(741);
+        var r1End = r1UserDone.AddMilliseconds(9451);              // Dur  = 9451ms
+
+        // 46 分钟后的第 2 步请求（有并行工具乱序回写 + Reasoning started_at_ms）
+        var r2ToolBComp = t0.AddMinutes(46).AddSeconds(30);        // 09:19:15.637（较晚完成）
+        var r2ToolAComp = r2ToolBComp.AddMilliseconds(-400);       // 乱序更早完成，不应把起点拉回
+        var r2TokenCnt = r2ToolBComp.AddMilliseconds(10);          // 09:19:15.647
+        var r2ReasonStart = r2TokenCnt.AddMilliseconds(1376);      // TTFT = 1376ms
+        var r2ReasonDone = r2ReasonStart.AddMilliseconds(900);
+        var r2End = r2TokenCnt.AddMilliseconds(3782);              // Dur  = 3782ms（绝不能是 2793s！）
+
+        // 48 分钟后的第 3 步请求（纯 custom_tool_call，rollout 无 Reasoning item_completed，依靠 logs_2.sqlite 补全首字与精确发包起点）
+        var r3ToolDone = t0.AddMinutes(48).AddSeconds(2);          // 09:20:47.637
+        var r3Dispatch = r3ToolDone.AddMilliseconds(20);           // logs_2.sqlite endpoint="/responses" 09:20:47.657
+        var r3ItemAdded = r3Dispatch.AddMilliseconds(1850);        // logs_2.sqlite output_item.added TTFT = 1850ms
+        var r3End = r3Dispatch.AddMilliseconds(6280);              // Dur = 6280ms（绝不能是 2888s！）
+
+        static string Iso(DateTimeOffset dt) => dt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+
+        string rolloutPath = Path.Combine(sessDir, "rollout-2026-12-30T16-32-45-thread-long.jsonl");
+        string rollout = string.Join('\n', new[]
+        {
+            $$$"""{"timestamp":"{{{Iso(t0.AddSeconds(-5))}}}","type":"session_meta","payload":{"session_id":"thread-long","model_provider":"openai","account_id":"ws-001"}}""",
+            $$$"""{"timestamp":"{{{Iso(t0)}}}","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-long"}}""",
+            $$$"""{"timestamp":"{{{Iso(t0.AddMilliseconds(20))}}}","type":"turn_context","payload":{"turn_id":"turn-long","model":"gpt-6.2-sol","effort":"high"}}""",
+            $$$"""{"timestamp":"{{{Iso(r1UserDone)}}}","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-long","item":{"type":"UserMessage","id":"u1"},"started_at_ms":{{{r1UserDone.ToUnixTimeMilliseconds()}}},"completed_at_ms":{{{r1UserDone.ToUnixTimeMilliseconds()}}}}}""",
+            $$$"""{"timestamp":"{{{Iso(r1ReasonDone)}}}","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-long","item":{"type":"Reasoning","id":"rs_1"},"started_at_ms":{{{r1ReasonStart.ToUnixTimeMilliseconds()}}},"completed_at_ms":{{{r1ReasonDone.ToUnixTimeMilliseconds()}}}}}""",
+            $$$"""{"timestamp":"{{{Iso(r1End.AddMilliseconds(-5))}}}","type":"response_item","payload":{"type":"custom_tool_call","id":"ctc_1"}}""",
+            $$$$"""{"timestamp":"{{{{Iso(r1End)}}}}","type":"token_usage_record","payload":{"thread_id":"thread-long","turn_id":"turn-long","response_id":"resp_step_1","model":"gpt-6.2-sol","usage":{"input_tokens":50000,"cached_input_tokens":45000,"output_tokens":200,"total_tokens":50200}}}""",
+
+            $$$"""{"timestamp":"{{{Iso(r2ToolBComp)}}}","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-long","item":{"type":"McpToolCall","id":"m_b"},"started_at_ms":{{{r2ToolBComp.AddSeconds(-5).ToUnixTimeMilliseconds()}}},"completed_at_ms":{{{r2ToolBComp.ToUnixTimeMilliseconds()}}}}}""",
+            $$$"""{"timestamp":"{{{Iso(r2ToolBComp.AddMilliseconds(5))}}}","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-long","item":{"type":"McpToolCall","id":"m_a"},"started_at_ms":{{{r2ToolAComp.AddSeconds(-5).ToUnixTimeMilliseconds()}}},"completed_at_ms":{{{r2ToolAComp.ToUnixTimeMilliseconds()}}}}}""",
+            $$$"""{"timestamp":"{{{Iso(r2TokenCnt)}}}","type":"event_msg","payload":{"type":"token_count"}}""",
+            $$$"""{"timestamp":"{{{Iso(r2ReasonDone)}}}","type":"event_msg","payload":{"type":"item_completed","turn_id":"turn-long","item":{"type":"Reasoning","id":"rs_2"},"started_at_ms":{{{r2ReasonStart.ToUnixTimeMilliseconds()}}},"completed_at_ms":{{{r2ReasonDone.ToUnixTimeMilliseconds()}}}}}""",
+            $$$"""{"timestamp":"{{{Iso(r2End.AddMilliseconds(-5))}}}","type":"response_item","payload":{"type":"function_call","id":"fc_2"}}""",
+            $$$$"""{"timestamp":"{{{{Iso(r2End)}}}}","type":"token_usage_record","payload":{"thread_id":"thread-long","turn_id":"turn-long","response_id":"resp_step_2","model":"gpt-6.2-sol","usage":{"input_tokens":75000,"cached_input_tokens":74000,"output_tokens":135,"total_tokens":75135}}}""",
+
+            $$$"""{"timestamp":"{{{Iso(r3ToolDone)}}}","type":"response_item","payload":{"type":"function_call_output","id":"fco_2"}}""",
+            $$$"""{"timestamp":"{{{Iso(r3End.AddMilliseconds(-15))}}}","type":"response_item","payload":{"type":"custom_tool_call","id":"ctc_3"}}""",
+            $$$$"""{"timestamp":"{{{{Iso(r3End)}}}}","type":"token_usage_record","payload":{"thread_id":"thread-long","turn_id":"turn-long","response_id":"resp_step_3","model":"gpt-6.2-sol","usage":{"input_tokens":77259,"cached_input_tokens":76433,"output_tokens":236,"total_tokens":77495}}}""",
+        });
+        File.WriteAllText(rolloutPath, rollout);
+
+        // 1. 先验证无 logs_2.sqlite 的纯 rollout 场景
+        var collectorNoLog = new CodexUsageCollector(_tempDir, switcher, _codexHome);
+        var entriesNoLog = collectorNoLog.ParseRolloutFile(rolloutPath, baseTime);
+        Assert.Equal(3, entriesNoLog.Count);
+        Assert.Equal(9451, entriesNoLog[0].TotalDurationMs);
+        Assert.Equal(2093, entriesNoLog[0].FirstTokenLatencyMs);
+        Assert.Equal(3782, entriesNoLog[1].TotalDurationMs);
+        Assert.Equal(1376, entriesNoLog[1].FirstTokenLatencyMs);
+        Assert.Equal(6300, entriesNoLog[2].TotalDurationMs); // 绝不是 2888s！
+        Assert.Equal(0, entriesNoLog[2].FirstTokenLatencyMs); // 无 Reasoning 且无 logs_2.sqlite 时保持 0
+
+        // 2. 写入 logs_2.sqlite（含 /responses 发包记录与 ctc_3 首个 output_item.added 记录）
+        string logsDb = Path.Combine(_codexHome, "logs_2.sqlite");
+        using (var conn = new SqliteConnection($"Data Source={logsDb}"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, ts_nanos INTEGER NOT NULL, level TEXT NOT NULL, target TEXT NOT NULL, feedback_log_body TEXT, thread_id TEXT);
+                """;
+            cmd.ExecuteNonQuery();
+
+            void InsertLog(DateTimeOffset at, string target, string body)
+            {
+                using var ins = conn.CreateCommand();
+                ins.CommandText = "INSERT INTO logs (ts, ts_nanos, level, target, feedback_log_body, thread_id) VALUES ($ts, $ns, 'INFO', $tgt, $body, 'thread-long')";
+                long sec = at.ToUnixTimeSeconds();
+                long ns = (at.Ticks - DateTimeOffset.FromUnixTimeSeconds(sec).Ticks) * 100;
+                ins.Parameters.AddWithValue("$ts", sec);
+                ins.Parameters.AddWithValue("$ns", ns);
+                ins.Parameters.AddWithValue("$tgt", target);
+                ins.Parameters.AddWithValue("$body", body);
+                ins.ExecuteNonQuery();
+            }
+
+            InsertLog(r3Dispatch, "feedback_tags", "session_loop: endpoint=\"/responses\" auth_mode=\"Chatgpt\"");
+            InsertLog(r3ItemAdded, "codex_core::stream_events_utils", "try_run_sampling_request: Output item item_type=\"custom_tool_call\" item_id=\"ctc_3\"");
+            InsertLog(r3End.AddMilliseconds(-15), "codex_core::stream_events_utils", "handle_output_item_done: Output item item_type=\"custom_tool_call\" item_id=\"ctc_3\"");
+        }
+
+        var collectorWithLog = new CodexUsageCollector(_tempDir, switcher, _codexHome);
+        var entriesWithLog = collectorWithLog.ParseRolloutFile(rolloutPath, baseTime);
+        Assert.Equal(3, entriesWithLog.Count);
+        Assert.Equal(6280, entriesWithLog[2].TotalDurationMs);
+        Assert.Equal(1850, entriesWithLog[2].FirstTokenLatencyMs);
+    }
+
+    [Fact]
     public async Task BackgroundWorker_ReportsLocalRotation_Heals409Conflict_AndIgnoresForeignWorkspace()
     {
         const string token = "atsync_key001.secretvalue999";

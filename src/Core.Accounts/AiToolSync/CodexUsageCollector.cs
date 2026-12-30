@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Core.Common.Io;
 using Core.Common.Logging;
 using Microsoft.Data.Sqlite;
@@ -37,6 +38,11 @@ public sealed class CodexUsageCollector
 {
     private const int MaxRememberedEventKeys = 20000;
     private const int MaxPendingEntries = 5000;
+    private const int MaxSingleRequestDurationMsExact = 1_800_000;     // 有 logs_*.sqlite 精确发包时间时上限 30 分钟
+    private const int MaxSingleRequestDurationMsExplicit = 900_000;    // 仅由 rollout 显式前置事件推算时上限 15 分钟
+    private const int MaxSingleRequestDurationMsFallback = 300_000;    // 仅由上一条 token_usage_record 兜底时上限 5 分钟
+
+    private static readonly Regex LogItemIdRegex = new(@"item_id=""([^""]+)""", RegexOptions.Compiled);
 
     private static readonly JsonSerializerOptions CursorJson = new()
     {
@@ -195,10 +201,19 @@ public sealed class CodexUsageCollector
         string? workspaceAccountId = null;
         string currentModel = "codex";
         string currentEffort = "";
-        var turnStartedAt = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         var turnTtftMs = new Dictionary<string, int>(StringComparer.Ordinal);
         var turnDurationMs = new Dictionary<string, int>(StringComparer.Ordinal);
         var turnUsageIndices = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        var exactLogEntryIndices = new HashSet<int>();
+
+        // 单次 LLM 采样请求的精确时间窗口状态（杜绝把整轮多步 Agent turn 累计耗时算成单次请求用时）
+        DateTimeOffset? stepStartAt = null;
+        bool stepStartFromExplicitBoundary = false;
+        DateTimeOffset? stepFirstOutputAt = null;
+        bool hasModelOutputInStep = false;
+        var stepOutputItemIds = new List<string>(4);
+        LogsTimingIndex? logsTiming = null;
+        bool logsTimingLoaded = false;
 
         string? line;
         int lineIdx = 0;
@@ -215,6 +230,7 @@ public sealed class CodexUsageCollector
                 string type = GetString(root, "type") ?? "";
                 if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object)
                     continue;
+                bool hasLineTs = TryParseTimestamp(GetString(root, "timestamp"), out var lineTs);
 
                 if (type == "session_meta")
                 {
@@ -242,15 +258,77 @@ public sealed class CodexUsageCollector
                         currentEffort = eff;
                     else if (GetString(payload, "effort") is { Length: > 0 } topEff)
                         currentEffort = topEff;
+
+                    if (hasLineTs)
+                    {
+                        stepStartAt = lineTs;
+                        stepStartFromExplicitBoundary = true;
+                        stepFirstOutputAt = null;
+                        hasModelOutputInStep = false;
+                        stepOutputItemIds.Clear();
+                    }
                 }
                 else if (type == "event_msg")
                 {
                     string subType = GetString(payload, "type") ?? "";
                     if (subType == "task_started")
                     {
-                        string? tid = GetString(payload, "turn_id");
-                        if (!string.IsNullOrEmpty(tid) && TryParseTimestamp(GetString(root, "timestamp"), out var ts))
-                            turnStartedAt[tid] = ts;
+                        if (hasLineTs)
+                        {
+                            stepStartAt = lineTs;
+                            stepStartFromExplicitBoundary = true;
+                            stepFirstOutputAt = null;
+                            hasModelOutputInStep = false;
+                            stepOutputItemIds.Clear();
+                        }
+                    }
+                    else if (subType == "token_count")
+                    {
+                        if (hasLineTs && !hasModelOutputInStep)
+                        {
+                            if (stepStartAt is null || lineTs >= stepStartAt.Value)
+                                stepStartAt = lineTs;
+                            stepStartFromExplicitBoundary = true;
+                        }
+                    }
+                    else if (subType == "item_completed")
+                    {
+                        string itemType = "";
+                        string? itemId = null;
+                        if (payload.TryGetProperty("item", out var itemEl) && itemEl.ValueKind == JsonValueKind.Object)
+                        {
+                            itemType = GetString(itemEl, "type") ?? "";
+                            itemId = GetString(itemEl, "id");
+                        }
+
+                        if (IsModelOutputItemType(itemType))
+                        {
+                            hasModelOutputInStep = true;
+                            if (TryGetLong(payload, "started_at_ms", out long startedAtMs) && startedAtMs > 0)
+                            {
+                                var sTs = DateTimeOffset.FromUnixTimeMilliseconds(startedAtMs);
+                                if (stepFirstOutputAt is null || sTs < stepFirstOutputAt.Value)
+                                    stepFirstOutputAt = sTs;
+                            }
+                            if (!string.IsNullOrEmpty(itemId))
+                                stepOutputItemIds.Add(itemId);
+                        }
+                        else if (!hasModelOutputInStep)
+                        {
+                            // UserMessage / CommandExecution / McpToolCall / Extension 等非模型输出项完成，标志下一次 LLM 采样即将发起
+                            DateTimeOffset? compTs = null;
+                            if (TryGetLong(payload, "completed_at_ms", out long completedAtMs) && completedAtMs > 0)
+                                compTs = DateTimeOffset.FromUnixTimeMilliseconds(completedAtMs);
+                            else if (hasLineTs)
+                                compTs = lineTs;
+
+                            if (compTs is not null)
+                            {
+                                if (stepStartAt is null || compTs.Value >= stepStartAt.Value)
+                                    stepStartAt = compTs;
+                                stepStartFromExplicitBoundary = true;
+                            }
+                        }
                     }
                     else if (subType == "task_complete")
                     {
@@ -264,18 +342,56 @@ public sealed class CodexUsageCollector
                         }
                     }
                 }
+                else if (type == "response_item")
+                {
+                    string itemType = GetString(payload, "type") ?? "";
+                    string role = GetString(payload, "role") ?? "";
+                    string? itemId = GetString(payload, "id");
+
+                    if (IsPreRequestResponseItem(itemType, role))
+                    {
+                        if (hasLineTs && !hasModelOutputInStep)
+                        {
+                            if (stepStartAt is null || lineTs >= stepStartAt.Value)
+                                stepStartAt = lineTs;
+                            stepStartFromExplicitBoundary = true;
+                        }
+                    }
+                    else if (IsModelOutputResponseItem(itemType, role))
+                    {
+                        hasModelOutputInStep = true;
+                        if (!string.IsNullOrEmpty(itemId))
+                            stepOutputItemIds.Add(itemId);
+                    }
+                }
                 else if (type == "token_usage_record")
                 {
                     if (IsNonOfficialProvider(modelProvider))
                         return new List<SyncUsageEntryDto>();
 
-                    if (!TryParseTimestamp(GetString(root, "timestamp"), out var eventTs))
+                    if (!hasLineTs)
                         continue;
+                    var eventTs = lineTs;
+
                     if (eventTs < minTimestampUtc)
+                    {
+                        stepStartAt = eventTs;
+                        stepStartFromExplicitBoundary = false;
+                        stepFirstOutputAt = null;
+                        hasModelOutputInStep = false;
+                        stepOutputItemIds.Clear();
                         continue;
+                    }
 
                     if (!payload.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+                    {
+                        stepStartAt = eventTs;
+                        stepStartFromExplicitBoundary = false;
+                        stepFirstOutputAt = null;
+                        hasModelOutputInStep = false;
+                        stepOutputItemIds.Clear();
                         continue;
+                    }
 
                     int rawInput = GetInt(usage, "input_tokens");
                     int cachedInput = GetInt(usage, "cached_input_tokens");
@@ -283,57 +399,121 @@ public sealed class CodexUsageCollector
                     // AI-Tool 口径：InputTokens 为不含缓存的新输入，Total = Input + Cached + Output
                     int uncachedInput = Math.Max(0, rawInput - cachedInput);
                     int total = uncachedInput + cachedInput + output;
-                    if (total <= 0) continue;
 
                     string turnId = GetString(payload, "turn_id") ?? "";
                     string threadId = GetString(payload, "thread_id") ?? GetString(payload, "session_id") ?? sessionId ?? "";
                     string responseId = GetString(payload, "response_id") ?? "";
-                    int ordinal = GetInt(root, "ordinal");
-                    string eventKey = !string.IsNullOrWhiteSpace(responseId)
-                        ? $"resp:{responseId}"
-                        : $"ord:{threadId}:{turnId}:{ordinal}:{lineIdx}";
+                    string recordModel = GetString(payload, "model") is { Length: > 0 } pm ? pm : currentModel;
 
-                    var resolvedAccount = _switcher.ResolveAccountAt(eventTs, workspaceAccountId);
-                    if (resolvedAccount is null || string.IsNullOrWhiteSpace(resolvedAccount.AiToolAccountId))
-                        continue;
-
-                    int estDurationMs = 0;
-                    if (!string.IsNullOrEmpty(turnId) && turnStartedAt.TryGetValue(turnId, out var startTs))
+                    // 延迟加载当前会话在 logs_*.sqlite 中的毫秒级发包与首输出项时间戳（只读、约 2ms）
+                    if (!logsTimingLoaded)
                     {
-                        double ms = (eventTs - startTs).TotalMilliseconds;
-                        if (ms > 0 && ms < 3_600_000)
-                            estDurationMs = (int)ms;
+                        logsTimingLoaded = true;
+                        if (!string.IsNullOrEmpty(threadId))
+                            logsTiming = LoadLogsTimingIndex(threadId, minTimestampUtc.AddMinutes(-15));
                     }
 
-                    var entry = new SyncUsageEntryDto
+                    if (total > 0)
                     {
-                        EventKey = eventKey,
-                        AccountId = resolvedAccount.AiToolAccountId,
-                        LinkedSiteId = resolvedAccount.LinkedSiteId,
-                        SessionId = threadId,
-                        TurnId = turnId,
-                        Model = currentModel,
-                        Status = "success",
-                        InputTokens = uncachedInput,
-                        CachedTokens = cachedInput,
-                        OutputTokens = output,
-                        TotalTokens = total,
-                        IsStreaming = true,
-                        FirstTokenLatencyMs = 0,
-                        TotalDurationMs = estDurationMs,
-                        ReasoningEffort = currentEffort,
-                        RequestedAt = eventTs.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
-                    };
-                    results.Add(entry);
-                    if (!string.IsNullOrEmpty(turnId))
-                    {
-                        if (!turnUsageIndices.TryGetValue(turnId, out var list))
+                        int ordinal = GetInt(root, "ordinal");
+                        string eventKey = !string.IsNullOrWhiteSpace(responseId)
+                            ? $"resp:{responseId}"
+                            : $"ord:{threadId}:{turnId}:{ordinal}:{lineIdx}";
+
+                        var resolvedAccount = _switcher.ResolveAccountAt(eventTs, workspaceAccountId);
+                        if (resolvedAccount is not null && !string.IsNullOrWhiteSpace(resolvedAccount.AiToolAccountId))
                         {
-                            list = new List<int>();
-                            turnUsageIndices[turnId] = list;
+                            // 1. 综合 rollout item_completed(started_at_ms) 与 logs_*.sqlite(output_item.added) 取最早首输出时刻
+                            DateTimeOffset? firstOutputAt = stepFirstOutputAt;
+                            if (logsTiming is not null && stepOutputItemIds.Count > 0)
+                            {
+                                foreach (string iid in stepOutputItemIds)
+                                {
+                                    if (logsTiming.ItemAddedAt.TryGetValue(iid, out var tAdded)
+                                        && tAdded <= eventTs
+                                        && (firstOutputAt is null || tAdded < firstOutputAt.Value))
+                                    {
+                                        firstOutputAt = tAdded;
+                                    }
+                                }
+                            }
+
+                            // 2. 确定本次单步请求的发包起点（优先 logs_*.sqlite 精确 endpoint="/responses" 时间，其次 rollout 单步边界）
+                            DateTimeOffset? reqStartAt = stepStartAt;
+                            bool fromExactLog = false;
+                            if (logsTiming is not null && logsTiming.RequestDispatchedAt.Count > 0)
+                            {
+                                var upperBound = firstOutputAt is { } fo && fo <= eventTs ? fo : eventTs;
+                                var lowerBound = stepStartAt is { } ss ? ss.AddMilliseconds(-500) : eventTs.AddMinutes(-15);
+                                var matchedDispatch = FindLatestInRange(logsTiming.RequestDispatchedAt, lowerBound, upperBound);
+                                if (matchedDispatch is not null)
+                                {
+                                    reqStartAt = matchedDispatch;
+                                    fromExactLog = true;
+                                }
+                            }
+
+                            int maxAllowedMs = fromExactLog
+                                ? MaxSingleRequestDurationMsExact
+                                : (stepStartFromExplicitBoundary ? MaxSingleRequestDurationMsExplicit : MaxSingleRequestDurationMsFallback);
+
+                            int estDurationMs = 0;
+                            int estTtftMs = 0;
+                            if (reqStartAt is { } start)
+                            {
+                                double durMs = (eventTs - start).TotalMilliseconds;
+                                if (durMs > 0 && durMs <= maxAllowedMs)
+                                    estDurationMs = (int)Math.Round(durMs);
+
+                                if (firstOutputAt is { } firstOut)
+                                {
+                                    double ttftMs = (firstOut - start).TotalMilliseconds;
+                                    if (ttftMs > 0 && (estDurationMs == 0 || ttftMs <= estDurationMs) && ttftMs <= maxAllowedMs)
+                                        estTtftMs = (int)Math.Round(ttftMs);
+                                }
+                            }
+
+                            var entry = new SyncUsageEntryDto
+                            {
+                                EventKey = eventKey,
+                                AccountId = resolvedAccount.AiToolAccountId,
+                                LinkedSiteId = resolvedAccount.LinkedSiteId,
+                                SessionId = threadId,
+                                TurnId = turnId,
+                                Model = recordModel,
+                                Status = "success",
+                                InputTokens = uncachedInput,
+                                CachedTokens = cachedInput,
+                                OutputTokens = output,
+                                TotalTokens = total,
+                                IsStreaming = true,
+                                FirstTokenLatencyMs = estTtftMs,
+                                TotalDurationMs = estDurationMs,
+                                ReasoningEffort = currentEffort,
+                                RequestedAt = eventTs.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
+                            };
+                            results.Add(entry);
+                            int entryIdx = results.Count - 1;
+                            if (fromExactLog)
+                                exactLogEntryIndices.Add(entryIdx);
+                            if (!string.IsNullOrEmpty(turnId))
+                            {
+                                if (!turnUsageIndices.TryGetValue(turnId, out var list))
+                                {
+                                    list = new List<int>();
+                                    turnUsageIndices[turnId] = list;
+                                }
+                                list.Add(entryIdx);
+                            }
                         }
-                        list.Add(results.Count - 1);
                     }
+
+                    // 当前请求结束，重置单步计时窗口（下一条工具输出或新 turn 会推进 stepStartAt）
+                    stepStartAt = eventTs;
+                    stepStartFromExplicitBoundary = false;
+                    stepFirstOutputAt = null;
+                    hasModelOutputInStep = false;
+                    stepOutputItemIds.Clear();
                 }
             }
             catch
@@ -342,18 +522,176 @@ public sealed class CodexUsageCollector
             }
         }
 
-        // 用 task_complete 中的首字延迟补齐该 turn 首条请求
+        // 兜底：若该 turn 首条请求尚未捕获首字/精确单步耗时，再用 task_complete 中的值补齐（绝不把整轮多步耗时套到多步 turn 上）
         foreach (var (tid, idxs) in turnUsageIndices)
         {
             if (idxs.Count == 0) continue;
-            if (turnTtftMs.TryGetValue(tid, out int ttft) && ttft > 0)
-                results[idxs[0]].FirstTokenLatencyMs = ttft;
-            if (idxs.Count == 1 && turnDurationMs.TryGetValue(tid, out int dur) && dur > 0)
-                results[idxs[0]].TotalDurationMs = dur;
+            int firstIdx = idxs[0];
+            var first = results[firstIdx];
+            if (idxs.Count == 1
+                && !exactLogEntryIndices.Contains(firstIdx)
+                && turnDurationMs.TryGetValue(tid, out int dur) && dur > 0 && dur <= MaxSingleRequestDurationMsExplicit)
+            {
+                first.TotalDurationMs = dur;
+            }
+            if (first.FirstTokenLatencyMs == 0
+                && turnTtftMs.TryGetValue(tid, out int ttft) && ttft > 0
+                && (first.TotalDurationMs == 0 || ttft <= first.TotalDurationMs))
+            {
+                first.FirstTokenLatencyMs = ttft;
+            }
         }
 
         return results;
     }
+
+    private sealed class LogsTimingIndex
+    {
+        public List<DateTimeOffset> RequestDispatchedAt { get; } = new();
+        public Dictionary<string, DateTimeOffset> ItemAddedAt { get; } = new(StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// 只读查询 Codex logs_*.sqlite（按 idx_logs_thread_id_ts 索引查询，耗时通常 1-3ms）：
+    /// 提取单步 /responses 精确发包时刻与首个 Output item 到达时刻（覆盖无 Reasoning 的纯 tool_call 请求）。
+    /// </summary>
+    private LogsTimingIndex? LoadLogsTimingIndex(string threadId, DateTimeOffset minTimestampUtc)
+    {
+        string? logsDb = FindLatestLogsDatabase(_codexHome);
+        if (logsDb is null) return null;
+
+        try
+        {
+            var index = new LogsTimingIndex();
+            var csb = new SqliteConnectionStringBuilder
+            {
+                DataSource = logsDb,
+                Mode = SqliteOpenMode.ReadOnly,
+                Cache = SqliteCacheMode.Shared,
+                DefaultTimeout = 2,
+            };
+            using var conn = new SqliteConnection(csb.ToString());
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"SELECT ts, ts_nanos, target, feedback_log_body
+                FROM logs
+                WHERE thread_id = $tid
+                  AND ts >= $minTs
+                  AND target IN ('codex_core::stream_events_utils', 'feedback_tags')
+                ORDER BY ts ASC, ts_nanos ASC";
+            cmd.Parameters.AddWithValue("$tid", threadId);
+            cmd.Parameters.AddWithValue("$minTs", Math.Max(0, minTimestampUtc.ToUnixTimeSeconds()));
+
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                long tsSec = r.GetInt64(0);
+                long tsNanos = r.IsDBNull(1) ? 0 : r.GetInt64(1);
+                string target = r.IsDBNull(2) ? "" : r.GetString(2);
+                string body = r.IsDBNull(3) ? "" : r.GetString(3);
+
+                var at = DateTimeOffset.FromUnixTimeSeconds(tsSec).AddTicks(tsNanos / 100);
+                if (target == "feedback_tags")
+                {
+                    if (body.Contains("endpoint=\"/responses\"", StringComparison.Ordinal)
+                        || body.Contains("/codex/responses\"", StringComparison.Ordinal))
+                    {
+                        index.RequestDispatchedAt.Add(at);
+                    }
+                }
+                else if (target == "codex_core::stream_events_utils")
+                {
+                    if (!body.Contains("handle_output_item_done", StringComparison.Ordinal)
+                        && body.Contains("Output item item_type=", StringComparison.Ordinal))
+                    {
+                        var m = LogItemIdRegex.Match(body);
+                        if (m.Success)
+                        {
+                            string itemId = m.Groups[1].Value;
+                            if (!index.ItemAddedAt.ContainsKey(itemId))
+                                index.ItemAddedAt[itemId] = at;
+                        }
+                    }
+                }
+            }
+            return index;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"[codex-usage] 读取 logs_*.sqlite 耗时辅助索引跳过：{ex.Message}");
+            return null;
+        }
+    }
+
+    private static string? FindLatestLogsDatabase(string codexHome)
+    {
+        try
+        {
+            if (!Directory.Exists(codexHome)) return null;
+            string? best = null;
+            DateTime bestWrite = DateTime.MinValue;
+            foreach (string path in Directory.EnumerateFiles(codexHome, "logs_*.sqlite", SearchOption.TopDirectoryOnly))
+            {
+                DateTime mtime = File.GetLastWriteTimeUtc(path);
+                if (mtime >= bestWrite)
+                {
+                    bestWrite = mtime;
+                    best = path;
+                }
+            }
+            return best;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static DateTimeOffset? FindLatestInRange(List<DateTimeOffset> sortedAscending, DateTimeOffset lowerBound, DateTimeOffset upperBound)
+    {
+        if (sortedAscending.Count == 0 || upperBound < lowerBound) return null;
+        int lo = 0, hi = sortedAscending.Count - 1, pos = -1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (sortedAscending[mid] <= upperBound)
+            {
+                pos = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+        return pos >= 0 && sortedAscending[pos] >= lowerBound ? sortedAscending[pos] : null;
+    }
+
+    private static bool IsModelOutputItemType(string itemType)
+        => itemType.Equals("Reasoning", StringComparison.OrdinalIgnoreCase)
+           || itemType.Equals("AgentMessage", StringComparison.OrdinalIgnoreCase)
+           || itemType.Equals("Text", StringComparison.OrdinalIgnoreCase)
+           || itemType.Equals("AssistantMessage", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsPreRequestResponseItem(string itemType, string role)
+        => itemType.Equals("function_call_output", StringComparison.OrdinalIgnoreCase)
+           || itemType.Equals("custom_tool_call_output", StringComparison.OrdinalIgnoreCase)
+           || itemType.Equals("local_shell_call_output", StringComparison.OrdinalIgnoreCase)
+           || itemType.Equals("computer_call_output", StringComparison.OrdinalIgnoreCase)
+           || (itemType.Equals("message", StringComparison.OrdinalIgnoreCase)
+               && (role.Equals("user", StringComparison.OrdinalIgnoreCase)
+                   || role.Equals("developer", StringComparison.OrdinalIgnoreCase)
+                   || role.Equals("system", StringComparison.OrdinalIgnoreCase)));
+
+    private static bool IsModelOutputResponseItem(string itemType, string role)
+        => itemType.Equals("reasoning", StringComparison.OrdinalIgnoreCase)
+           || itemType.Equals("function_call", StringComparison.OrdinalIgnoreCase)
+           || itemType.Equals("custom_tool_call", StringComparison.OrdinalIgnoreCase)
+           || itemType.Equals("web_search_call", StringComparison.OrdinalIgnoreCase)
+           || itemType.Equals("local_shell_call", StringComparison.OrdinalIgnoreCase)
+           || itemType.Equals("computer_call", StringComparison.OrdinalIgnoreCase)
+           || (itemType.Equals("message", StringComparison.OrdinalIgnoreCase)
+               && role.Equals("assistant", StringComparison.OrdinalIgnoreCase));
 
     private List<SyncUsageEntryDto> CollectFailedTurns(DateTimeOffset minTimestampUtc)
     {
@@ -558,6 +896,13 @@ public sealed class CodexUsageCollector
             return true;
         }
         return false;
+    }
+
+    private static bool TryGetLong(JsonElement obj, string prop, out long value)
+    {
+        value = 0;
+        if (!obj.TryGetProperty(prop, out var el)) return false;
+        return el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out value);
     }
 
     private static bool TryParseTimestamp(string? raw, out DateTimeOffset ts)
