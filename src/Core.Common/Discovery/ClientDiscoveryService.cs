@@ -628,7 +628,9 @@ public static partial class ClientDiscoveryService
             if (string.IsNullOrWhiteSpace(path)) return;
             var p = path.Trim().Trim('"');
             if (!File.Exists(p)) return;
-            if (Path.GetFileName(p).StartsWith("uninstall", StringComparison.OrdinalIgnoreCase)) return;
+            var fileName = Path.GetFileName(p);
+            if (fileName.StartsWith("uninstall", StringComparison.OrdinalIgnoreCase)) return;
+            if (IsCodexDesktopHelperExecutable(fileName)) return;
             var canonical = CanonicalizePath(p);
             if (seen.Add(canonical)) found.Add(canonical);
         }
@@ -643,24 +645,7 @@ public static partial class ClientDiscoveryService
             if (seen.Add(canonical)) found.Add(canonical);
         }
 
-        // 1. 运行中的 Codex Desktop 进程
-        ScanRunningProcessesByPredicate(
-            (name, exe) => name.Contains("codex", StringComparison.OrdinalIgnoreCase) && IsCodexDesktopPath(exe),
-            TryAddFile);
-
-        // 2. 标准桌面安装目录
-        foreach (var root in GetDesktopSearchRoots())
-        {
-            foreach (var folder in new[] { "Codex", "Codex Desktop", "OpenAI Codex", Path.Combine("OpenAI", "Codex") })
-            {
-                var dir = Path.Combine(root, folder);
-                if (!Directory.Exists(dir)) continue;
-                foreach (var exe in CodexDesktopExeNames)
-                    TryAddFile(Path.Combine(dir, exe));
-            }
-        }
-
-        // 3. Microsoft Store MSIX 包（严格匹配 OpenAI.Codex，排除 OpenAI.CodexPrimaryRuntime 依赖包）
+        // 1. Microsoft Store MSIX 包优先（从 AppxManifest.xml 精准解析 app\ChatGPT.exe 主程序，避免误把后台 sandbox/helper 进程当主入口）
         if (OperatingSystem.IsWindows())
         {
             ScanAppxPackages(
@@ -675,6 +660,25 @@ public static partial class ClientDiscoveryService
                 CodexDesktopExeNames,
                 TryAddFile);
         }
+
+        // 2. 标准桌面安装目录
+        foreach (var root in GetDesktopSearchRoots())
+        {
+            foreach (var folder in new[] { "Codex", "Codex Desktop", "OpenAI Codex", Path.Combine("OpenAI", "Codex") })
+            {
+                var dir = Path.Combine(root, folder);
+                if (!Directory.Exists(dir)) continue;
+                foreach (var exe in CodexDesktopExeNames)
+                    TryAddFile(Path.Combine(dir, exe));
+            }
+        }
+
+        // 3. 运行中的 Codex Desktop 进程（含 MSIX 主程序 ChatGPT.exe，已排除 sandbox/helper 进程）
+        ScanRunningProcessesByPredicate(
+            (name, exe) => (name.Contains("codex", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(name, "ChatGPT", StringComparison.OrdinalIgnoreCase))
+                           && IsCodexDesktopPath(exe),
+            TryAddFile);
 
         if (found.Count > 0)
         {
@@ -952,7 +956,8 @@ public static partial class ClientDiscoveryService
                     if (p.Id == selfPid) continue;
                     string name;
                     try { name = p.ProcessName; } catch { continue; }
-                    if (!name.Contains("codex", StringComparison.OrdinalIgnoreCase))
+                    if (!name.Contains("codex", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(name, "ChatGPT", StringComparison.OrdinalIgnoreCase))
                         continue;
                     string? exe = null;
                     try { exe = p.MainModule?.FileName; } catch { continue; }
@@ -1323,6 +1328,11 @@ public static partial class ClientDiscoveryService
             }
         }
     }
+
+    private static bool IsCodexDesktopHelperExecutable(string fileName)
+        => fileName.Contains("sandbox", StringComparison.OrdinalIgnoreCase)
+           || fileName.Contains("code-mode-host", StringComparison.OrdinalIgnoreCase)
+           || fileName.Contains("computer-use", StringComparison.OrdinalIgnoreCase);
 
     private static string? FirstNonEmpty(params string?[] candidates) =>
         candidates.FirstOrDefault(s => !string.IsNullOrWhiteSpace(s))?.Trim();

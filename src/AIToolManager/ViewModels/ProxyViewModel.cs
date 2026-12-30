@@ -9,6 +9,7 @@ using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.GoogleApi;
 using Core.Common.Config;
 using Core.Common.Discovery;
+using Core.Common.Logging;
 using Core.Common.Utils;
 using Core.Proxy.Controller;
 using Core.Proxy.Rules;
@@ -144,8 +145,8 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             kindLabel: "桌面端",
             subtitle: "桌面版 / IDE 与 language_server 子进程",
             isCli: false,
-            brandColor: "#6355E8",
-            brandSoftBg: "#206355E8",
+            brandColor: "#2563EB",
+            brandSoftBg: "#1F2563EB",
             iconGeometry: agDesktopGeo,
             pathPlaceholder: "留空自动扫描；可手动浏览 Antigravity.exe 或安装目录",
             fileFilter: "Antigravity 主程序 (*.exe)|*.exe|所有文件 (*.*)|*.*");
@@ -157,8 +158,8 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             kindLabel: "CLI",
             subtitle: "命令行工具（agy.exe / antigravity-cli）",
             isCli: true,
-            brandColor: "#0EA5E9",
-            brandSoftBg: "#200EA5E9",
+            brandColor: "#3B82F6",
+            brandSoftBg: "#1F3B82F6",
             iconGeometry: agCliGeo,
             pathPlaceholder: "留空自动扫描 agy.exe；可手动指定路径",
             fileFilter: "Google Antigravity CLI (agy.exe;*.exe;*.cmd)|*.exe;*.cmd|所有文件 (*.*)|*.*");
@@ -308,6 +309,91 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             ScheduleHotReloadRules(card.Name, card.IsEnabled);
         else
             Toast?.Invoke(card.IsEnabled ? $"已将 {card.Name} 纳入代理配置" : $"已将 {card.Name} 移出代理配置");
+    }
+
+    /// <summary>
+    /// 快速启动受代理保护的内置客户端（尤其是无法继承环境变量的 MSIX 应用如 Codex Desktop）前，
+    /// 若对应内核代理目标尚未开启，自动启用并同步热重载 netfilter2 规则，确保首包（含 WebSocket）100% 命中透明代理。
+    /// </summary>
+    public async Task EnsureTargetEnabledForLaunchAsync(string? builtinTargetKey)
+    {
+        if (AppServices.Config is null || string.IsNullOrWhiteSpace(builtinTargetKey)) return;
+        ProxyTargetCardVm? card = builtinTargetKey.Trim().ToLowerInvariant() switch
+        {
+            "classic" or "ide" => _agDesktopTarget,
+            "cli" or "agy" => _agCliTarget,
+            "codex" or "codex-desktop" => _codexDesktopTarget,
+            "codex-cli" => _codexCliTarget,
+            _ => null,
+        };
+        if (card is null) return;
+
+        var t = AppServices.Config.Proxy.Targets ??= new ProxyTargetsConfig();
+        bool alreadyEnabled = builtinTargetKey.Trim().ToLowerInvariant() switch
+        {
+            "classic" or "ide" => t.ProxyDesktop,
+            "cli" or "agy" => t.ProxyCli,
+            "codex" or "codex-desktop" => t.ProxyCodexDesktop,
+            "codex-cli" => t.ProxyCodexCli,
+            _ => true,
+        };
+        if (alreadyEnabled && card.IsEnabled) return;
+
+        _loading = true;
+        try { card.SetConfigSilently(true, card.ManualPathInput); }
+        finally { _loading = false; }
+
+        SyncTargetsToConfig();
+        AppServices.SaveConfigInBackground();
+        RefreshTargetComputedStates();
+        RebuildComposedRulesPreview();
+        TargetsConfigChanged?.Invoke();
+
+        if (AppServices.Proxy?.State is ProxyState.Started or ProxyState.Reconnecting)
+        {
+            _hotReloadCts?.Cancel();
+            IsReloadingRules = true;
+            try
+            {
+                var c = AppServices.Config.Proxy;
+                var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config, forceRefresh: true));
+                ApplyDiscoveryResult(discovery);
+                var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
+                var composed = ProxyRuleComposer.Compose(c, discovery, selfPath, AppServices.Config.QuickLaunch);
+                var handle = composed.Handle.Select(r => r.Pattern).ToList();
+                var bypass = composed.Bypass.Select(r => r.Pattern).ToList();
+                if (handle.Count > 0)
+                {
+                    var upstream = new UpstreamSettings(c.Upstream.Host, c.Upstream.Port, c.Upstream.Username, c.Upstream.Password, c.Upstream.Type);
+                    var filters = new FilterSettings(
+                        FilterLoopback: false,
+                        FilterIntranet: c.Filters.Intranet,
+                        FilterParent: c.Filters.Parent,
+                        FilterIcmp: c.Filters.Icmp,
+                        IcmpDelayMs: c.Filters.IcmpDelayMs,
+                        FilterDns: c.Dns.DnsProxy,
+                        DnsProxy: c.Dns.DnsProxy,
+                        DnsHost: c.Dns.DnsHost,
+                        DnsPort: c.Dns.DnsPort,
+                        UseLocalDnsBridge: c.Dns.UseTcpRelay || upstream.IsHttp);
+
+                    AppServices.TrafficStats?.Stop();
+                    await Task.Run(() => AppServices.Proxy.ReloadRules(upstream, filters, handle, bypass));
+                    AppServices.TrafficStats?.Start();
+                    AppLog.Info($"[快速启动] 已自动启用 {card.Name} 内核代理规则并完成热重载（Handle {handle.Count} 条）");
+                    // 给刚重载完成的 netfilter2 规则表留出短暂稳定窗口，确保随后拉起的 MSIX/桌面端首包即命中透明代理
+                    await Task.Delay(350);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLog.Warn($"[快速启动] 自动热重载 {card.Name} 代理规则失败：{ex.Message}");
+            }
+            finally
+            {
+                IsReloadingRules = false;
+            }
+        }
     }
 
     private void OnTargetManualPathEdited(ProxyTargetCardVm card)

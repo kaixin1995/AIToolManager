@@ -14,7 +14,7 @@
         TextOptions.TextRenderingMode="ClearType"
         UseLayoutRounding="True">
     <WindowChrome.WindowChrome>
-        <WindowChrome CaptionHeight="42" ResizeBorderThickness="6" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
+        <WindowChrome CaptionHeight="36" ResizeBorderThickness="6" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
     </WindowChrome.WindowChrome>
 
     <Window.Resources>
@@ -61,25 +61,25 @@
     <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Background="{DynamicResource Brush.Base}">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="42"/>
+                <RowDefinition Height="36"/>
                 <RowDefinition Height="*"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
             <!-- 标题栏 -->
-            <Border Grid.Row="0" Background="{DynamicResource Brush.Sidebar}"
+            <Border Grid.Row="0" Background="{DynamicResource Brush.TitleBar}"
                     BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
                     MouseLeftButtonDown="OnTitleDrag">
-                <Grid Margin="18,0,6,0">
+                <Grid Margin="14,0,4,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Grid.Column="0" Text="账号详情 · 配额窗口用量 · 模型明细 · 设备指纹" FontSize="13" FontWeight="SemiBold"
+                    <TextBlock Grid.Column="0" Text="账号详情 · 配额窗口用量 · 模型明细 · 设备指纹" FontSize="12.5" FontWeight="SemiBold"
                                Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center"
                                TextTrimming="CharacterEllipsis"/>
                     <Button Grid.Column="1" Style="{DynamicResource WindowCloseBtn}" Click="OnCancel" ToolTip="关闭">
-                        <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4"/>
+                        <Path Data="M1,1 L8,8 M8,1 L1,8" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.35"/>
                     </Button>
                 </Grid>
             </Border>

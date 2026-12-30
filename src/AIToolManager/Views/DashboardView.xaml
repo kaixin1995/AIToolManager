@@ -143,9 +143,9 @@
         </DataTemplate>
     </UserControl.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="30,8,30,18" MaxWidth="1100">
+        <StackPanel Margin="18,14,18,18" MaxWidth="1180">
 
-            <!-- ========== 页面头部：标题 + 明确区分「刷新当前账号 / 刷新全部账号」 ========== -->
+            <!-- ========== 页面头部：紧凑单行工具栏 + 刷新操作 ========== -->
             <Grid Margin="0,0,0,10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -154,36 +154,37 @@
                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
                     <TextBlock Text="仪表盘" Style="{DynamicResource TextTitle}"/>
                     <TextBlock Text="账号算力池健康总览 · 实时进程代理 · 客户端状态与快捷启动"
-                               Style="{DynamicResource TextMuted}" Margin="0,4,0,0"/>
+                               Style="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Style="{DynamicResource BtnSecondary}" Margin="0,0,10,0"
+                    <Button Style="{DynamicResource BtnSecondary}" Margin="0,0,8,0"
+                            Visibility="{Binding IsLocalStandaloneMode, Converter={StaticResource BoolToVis}}"
                             Command="{Binding RefreshCurrentAccountQuotaCommand}"
                             IsEnabled="{Binding HasCurrentAccount}"
                             ToolTip="{Binding CurrentAccountRefreshTooltip}"
                             ToolTipService.ShowOnDisabled="True">
                         <StackPanel Orientation="Horizontal">
-                            <Path Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0"
-                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.8"
+                            <Path Width="12" Height="12" Stretch="Uniform" Margin="0,0,5,0"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.65"
                                   Data="M21,12 A9,9 0 1,1 18.36,5.64 M21,4 V9 H16"/>
                             <TextBlock Text="刷新当前账号" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
                     <Button Style="{DynamicResource BtnPrimary}" Command="{Binding RefreshAllQuotasCommand}"
-                            ToolTip="向 Google 批量拉取所有启用账号的最新额度"
+                            ToolTip="{Binding RefreshAllButtonTooltip}"
                             IsEnabled="{Binding IsBusy, Converter={StaticResource InverseBoolConverter}, FallbackValue=True}">
                         <StackPanel Orientation="Horizontal">
-                            <Path Width="13" Height="13" Stretch="Uniform" Margin="0,0,6,0"
-                                  Stroke="#FFFFFF" StrokeThickness="1.8"
+                            <Path Width="12" Height="12" Stretch="Uniform" Margin="0,0,5,0"
+                                  Stroke="#FFFFFF" StrokeThickness="1.65"
                                   Data="M21,12 A9,9 0 1,1 18.36,5.64 M21,4 V9 H16"/>
-                            <TextBlock Text="刷新全部账号" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding RefreshAllButtonLabel}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Button>
                 </StackPanel>
             </Grid>
 
             <!-- ========== 自动刷新频率快捷控制条（关闭 / 3分 / 5分 / 10分 / 30分） ========== -->
-            <Border Style="{DynamicResource CardInset}" Padding="14,7" Margin="0,0,0,12">
+            <Border Style="{DynamicResource CardInset}" Padding="11,6" Margin="0,0,0,10">
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
@@ -191,44 +192,48 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Primary}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                        <Ellipse Width="6" Height="6" Fill="{DynamicResource Brush.Primary}" Margin="0,0,7,0" VerticalAlignment="Center"/>
                         <TextBlock Text="{Binding AutoRefreshStatusText}" Style="{DynamicResource TextMuted}"
                                    Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
                     </StackPanel>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Text="自动刷新频率：" Style="{DynamicResource TextMuted}" FontSize="11.5"
-                                   VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                                Visibility="{Binding IsLocalStandaloneMode, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="自动刷新频率：" Style="{DynamicResource TextMuted}" FontSize="11"
+                                   VerticalAlignment="Center" Margin="0,0,6,0"/>
                         <Border Background="{DynamicResource Brush.Base}" BorderBrush="{DynamicResource Brush.Border}"
-                                BorderThickness="1" CornerRadius="8" Padding="2">
+                                BorderThickness="1" CornerRadius="6" Padding="2">
                             <StackPanel Orientation="Horizontal">
-                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="关闭" Padding="9,4" FontSize="11.5"
+                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="关闭" Padding="8,3" FontSize="11"
                                              IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=0, Mode=OneWay}"
                                              Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="0"/>
-                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="3 分钟" Padding="9,4" FontSize="11.5"
+                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="3 分钟" Padding="8,3" FontSize="11"
                                              IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=3, Mode=OneWay}"
                                              Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="3"/>
-                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="5 分钟" Padding="9,4" FontSize="11.5"
+                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="5 分钟" Padding="8,3" FontSize="11"
                                              IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=5, Mode=OneWay}"
                                              Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="5"/>
-                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="10 分钟" Padding="9,4" FontSize="11.5"
+                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="10 分钟" Padding="8,3" FontSize="11"
                                              IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=10, Mode=OneWay}"
                                              Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="10"/>
-                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="30 分钟" Padding="9,4" FontSize="11.5"
+                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="30 分钟" Padding="8,3" FontSize="11"
                                              IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=30, Mode=OneWay}"
                                              Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="30"/>
                             </StackPanel>
                         </Border>
                     </StackPanel>
+                    <Button Grid.Column="2" Style="{DynamicResource BtnGhost}" Content="管理云端账号 →" Padding="8,3" FontSize="11"
+                            Visibility="{Binding IsAiToolSyncEnabled, Converter={StaticResource BoolToVis}}"
+                            Command="{Binding GoToPageCommand}" CommandParameter="accounts"/>
                 </Grid>
             </Border>
 
-            <!-- ========== 第一行：三大等宽 KPI 指标卡（严格等宽列 + 固定 14px 间距） ========== -->
-            <Grid Margin="0,0,0,12">
+            <!-- ========== 第一行：三大等宽 KPI 指标卡（高密度 10px 栅格间距） ========== -->
+            <Grid Margin="0,0,0,10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="10"/>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="10"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
@@ -246,45 +251,45 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Grid.Column="0" Text="账号底座" Style="{DynamicResource TextMuted}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                            <Border Grid.Column="1" Width="32" Height="32" CornerRadius="9"
+                            <Border Grid.Column="1" Width="26" Height="26" CornerRadius="6"
                                     Background="{DynamicResource Brush.PrimarySoft}">
-                                <Path Width="15" Height="15" Stretch="Uniform"
-                                      Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.8"
+                                <Path Width="13" Height="13" Stretch="Uniform"
+                                      Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.65"
                                       Data="M16,21 V19 A4,4 0 0,0 12,15 H6 A4,4 0 0,0 2,19 V21 M9,11 A4,4 0 1,0 9,3 A4,4 0 1,0 9,11"/>
                             </Border>
                         </Grid>
-                        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12,0,12" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding HealthyCount}" FontSize="30" FontWeight="Bold"
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,8,0,8" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding HealthyCount}" FontFamily="{StaticResource Font.Mono}" FontSize="24" FontWeight="Bold"
                                        Style="{DynamicResource TextBase}"/>
-                            <TextBlock Text=" / " FontSize="20" Foreground="{DynamicResource Brush.ContentMuted}"
-                                       VerticalAlignment="Bottom" Margin="2,0,2,4"/>
-                            <TextBlock Text="{Binding TotalCount}" FontSize="20" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Bottom" Margin="0,0,0,4"/>
+                            <TextBlock Text=" / " FontFamily="{StaticResource Font.Mono}" FontSize="16" Foreground="{DynamicResource Brush.ContentMuted}"
+                                       VerticalAlignment="Bottom" Margin="2,0,2,3"/>
+                            <TextBlock Text="{Binding TotalCount}" FontFamily="{StaticResource Font.Mono}" FontSize="16" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Bottom" Margin="0,0,0,3"/>
                         </StackPanel>
-                        <StackPanel Grid.Row="2" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Border Style="{DynamicResource BadgeSuccess}" Margin="0,0,6,0">
+                        <WrapPanel Grid.Row="2" VerticalAlignment="Center">
+                            <Border Style="{DynamicResource BadgeSuccess}" Margin="0,0,5,0">
                                 <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Success}">
                                     <Run Text="健康 "/>
                                     <Run Text="{Binding HealthyCount, Mode=OneWay}"/>
                                 </TextBlock>
                             </Border>
-                            <Border Style="{DynamicResource BadgeWarning}" Margin="0,0,6,0">
+                            <Border Style="{DynamicResource BadgeWarning}" Margin="0,0,5,0">
                                 <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Warning}">
                                     <Run Text="异常 "/>
                                     <Run Text="{Binding AbnormalCount, Mode=OneWay}"/>
                                 </TextBlock>
                             </Border>
-                            <Border CornerRadius="6" Padding="7,2" Background="#22a855f7" BorderBrush="#4da855f7" BorderThickness="1">
-                                <TextBlock Style="{DynamicResource BadgeText}" Foreground="#a855f7">
+                            <Border Style="{DynamicResource BadgeViolet}">
+                                <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Violet}">
                                     <Run Text="✦ 新模型 "/>
                                     <Run Text="{Binding NextGenCount, Mode=OneWay}"/>
                                 </TextBlock>
                             </Border>
-                        </StackPanel>
+                        </WrapPanel>
                     </Grid>
                 </Border>
 
-                <!-- Gemini 算力池（双进度条：5H 窗口实时进度 + 加权周配额进度） -->
+                <!-- Gemini 算力池 -->
                 <Border Grid.Column="2" Style="{DynamicResource Card}">
                     <Grid>
                         <Grid.RowDefinitions>
@@ -298,51 +303,49 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Grid.Column="0" Text="{Binding GeminiPool.Name}" Style="{DynamicResource TextMuted}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                            <Border Grid.Column="1" Width="32" Height="32" CornerRadius="9"
+                            <Border Grid.Column="1" Width="26" Height="26" CornerRadius="6"
                                     Background="{DynamicResource Brush.InfoSoft}">
-                                <Path Width="15" Height="15" Stretch="Uniform"
-                                      Stroke="{DynamicResource Brush.Info}" StrokeThickness="1.8"
+                                <Path Width="13" Height="13" Stretch="Uniform"
+                                      Stroke="{DynamicResource Brush.Info}" StrokeThickness="1.65"
                                       Data="M12,2 L14.8,9.2 L22,12 L14.8,14.8 L12,22 L9.2,14.8 L2,12 L9.2,9.2 Z"/>
                             </Border>
                         </Grid>
 
-                        <!-- 5H 窗口进度条（主高亮） -->
-                        <StackPanel Grid.Row="1" Margin="0,10,0,8" VerticalAlignment="Center">
+                        <StackPanel Grid.Row="1" Margin="0,8,0,6" VerticalAlignment="Center">
                             <Grid Margin="0,0,0,4">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="5H 窗口均值" FontSize="11.5" FontWeight="SemiBold"
+                                <TextBlock Grid.Column="0" Text="5H 窗口均值" FontSize="11" FontWeight="Medium"
                                            Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Bottom"/>
-                                <TextBlock Grid.Column="1" Text="{Binding GeminiPool.FiveHourText}" FontSize="20" FontWeight="Bold"
+                                <TextBlock Grid.Column="1" Text="{Binding GeminiPool.FiveHourText}" FontSize="17" FontWeight="Bold"
                                            FontFamily="{StaticResource Font.Mono}" Style="{DynamicResource TextBase}"/>
                             </Grid>
-                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="6"
+                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="5"
                                          Foreground="{Binding GeminiPool.FiveHourBarColor}"
                                          Value="{Binding GeminiPool.FiveHourPct, Mode=OneWay}"/>
                         </StackPanel>
 
-                        <!-- 加权周配额进度条 -->
                         <StackPanel Grid.Row="2" VerticalAlignment="Center">
-                            <Grid Margin="0,0,0,4">
+                            <Grid Margin="0,0,0,3">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="加权周配额均值" FontSize="11.5"
+                                <TextBlock Grid.Column="0" Text="加权周配额均值" FontSize="11"
                                            Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="1" Text="{Binding GeminiPool.WeeklyText}" FontSize="13.5" FontWeight="Bold"
+                                <TextBlock Grid.Column="1" Text="{Binding GeminiPool.WeeklyText}" FontSize="12" FontWeight="SemiBold"
                                            FontFamily="{StaticResource Font.Mono}" Foreground="{DynamicResource Brush.Info}"/>
                             </Grid>
-                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="5"
+                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="4"
                                          Foreground="{DynamicResource Brush.Info}"
                                          Value="{Binding GeminiPool.WeeklyPct, Mode=OneWay}"/>
                         </StackPanel>
                     </Grid>
                 </Border>
 
-                <!-- Claude & GPT 算力池（双进度条：5H 窗口实时进度 + 加权周配额进度） -->
+                <!-- Claude & GPT 算力池 -->
                 <Border Grid.Column="4" Style="{DynamicResource Card}">
                     <Grid>
                         <Grid.RowDefinitions>
@@ -356,44 +359,42 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <TextBlock Grid.Column="0" Text="{Binding ClaudePool.Name}" Style="{DynamicResource TextMuted}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                            <Border Grid.Column="1" Width="32" Height="32" CornerRadius="9"
-                                    Background="{DynamicResource Brush.PrimarySoft}">
-                                <Path Width="15" Height="15" Stretch="Uniform"
-                                      Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.8"
+                            <Border Grid.Column="1" Width="26" Height="26" CornerRadius="6"
+                                    Background="{DynamicResource Brush.VioletSoft}">
+                                <Path Width="13" Height="13" Stretch="Uniform"
+                                      Stroke="{DynamicResource Brush.Violet}" StrokeThickness="1.65"
                                       Data="M13,2 L3,14 H12 L11,22 L21,10 H12 Z"/>
                             </Border>
                         </Grid>
 
-                        <!-- 5H 窗口进度条（主高亮） -->
-                        <StackPanel Grid.Row="1" Margin="0,10,0,8" VerticalAlignment="Center">
+                        <StackPanel Grid.Row="1" Margin="0,8,0,6" VerticalAlignment="Center">
                             <Grid Margin="0,0,0,4">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="5H 窗口均值" FontSize="11.5" FontWeight="SemiBold"
+                                <TextBlock Grid.Column="0" Text="5H 窗口均值" FontSize="11" FontWeight="Medium"
                                            Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Bottom"/>
-                                <TextBlock Grid.Column="1" Text="{Binding ClaudePool.FiveHourText}" FontSize="20" FontWeight="Bold"
+                                <TextBlock Grid.Column="1" Text="{Binding ClaudePool.FiveHourText}" FontSize="17" FontWeight="Bold"
                                            FontFamily="{StaticResource Font.Mono}" Style="{DynamicResource TextBase}"/>
                             </Grid>
-                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="6"
+                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="5"
                                          Foreground="{Binding ClaudePool.FiveHourBarColor}"
                                          Value="{Binding ClaudePool.FiveHourPct, Mode=OneWay}"/>
                         </StackPanel>
 
-                        <!-- 加权周配额进度条 -->
                         <StackPanel Grid.Row="2" VerticalAlignment="Center">
-                            <Grid Margin="0,0,0,4">
+                            <Grid Margin="0,0,0,3">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="加权周配额均值" FontSize="11.5"
+                                <TextBlock Grid.Column="0" Text="加权周配额均值" FontSize="11"
                                            Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="1" Text="{Binding ClaudePool.WeeklyText}" FontSize="13.5" FontWeight="Bold"
+                                <TextBlock Grid.Column="1" Text="{Binding ClaudePool.WeeklyText}" FontSize="12" FontWeight="SemiBold"
                                            FontFamily="{StaticResource Font.Mono}" Foreground="{DynamicResource Brush.Primary}"/>
                             </Grid>
-                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="5"
+                            <ProgressBar Style="{DynamicResource QuotaProgressBar}" Height="4"
                                          Foreground="{DynamicResource Brush.Primary}"
                                          Value="{Binding ClaudePool.WeeklyPct, Mode=OneWay}"/>
                         </StackPanel>
@@ -401,18 +402,18 @@
                 </Border>
             </Grid>
 
-            <!-- ========== 第二行：最优账号推荐 + 进程代理实况（严格等宽 2 列 + 同基线对齐） ========== -->
-            <Grid Margin="0,0,0,12">
+            <!-- ========== 第二行：最优账号推荐 + 进程代理实况（严格等宽 2 列） ========== -->
+            <Grid Margin="0,0,0,10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="10"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
 
                 <!-- 左：最优账号推荐 -->
                 <Border Grid.Column="0" Style="{DynamicResource Card}">
                     <Grid>
-                        <Border Background="{DynamicResource Brush.HeroGlow}" CornerRadius="13" Margin="-20,-18"/>
+                        <Border Background="{DynamicResource Brush.HeroGlow}" CornerRadius="11" Margin="-14,-12"/>
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
@@ -420,7 +421,7 @@
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
 
-                            <Grid Grid.Row="0" Margin="0,0,0,12">
+                            <Grid Grid.Row="0" Margin="0,0,0,8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
@@ -433,11 +434,11 @@
                                 </Border>
                             </Grid>
 
-                            <StackPanel Grid.Row="1" VerticalAlignment="Center" Margin="0,0,0,12">
-                                <TextBlock Text="{Binding BestAccountText}" FontSize="20" FontWeight="Bold"
+                            <StackPanel Grid.Row="1" VerticalAlignment="Center" Margin="0,0,0,10">
+                                <TextBlock Text="{Binding BestAccountText}" FontSize="16" FontWeight="SemiBold"
                                            Style="{DynamicResource TextBase}" TextTrimming="CharacterEllipsis"/>
                                 <TextBlock Text="{Binding BestAccountSubtitle}" Style="{DynamicResource TextMuted}"
-                                           Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                                           Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
                                 <ContentControl Content="{Binding BestAccountRow}"
                                                 ContentTemplate="{StaticResource ClientQuotaMiniMatrixTemplate}"
                                                 Visibility="{Binding HasBestAccount, Converter={StaticResource BoolToVis}}"/>
@@ -445,10 +446,16 @@
 
                             <StackPanel Grid.Row="2" Orientation="Horizontal" VerticalAlignment="Center">
                                 <Button Style="{DynamicResource BtnPrimary}" Content="一键切换账号"
+                                        Visibility="{Binding IsLocalStandaloneMode, Converter={StaticResource BoolToVis}}"
                                         ToolTip="同步切号至本机全部已安装客户端；若程序正在运行则自动先关闭再重新打开，未打开则不自动拉起"
                                         Command="{Binding SwitchToBestCommand}"
-                                        IsEnabled="{Binding HasBestAccount}" Margin="0,0,10,0"/>
+                                        IsEnabled="{Binding HasBestAccount}" Margin="0,0,8,0"/>
+                                <Button Style="{DynamicResource BtnPrimary}" Content="前往 AI-Tool 切号 →"
+                                        Visibility="{Binding IsAiToolSyncEnabled, Converter={StaticResource BoolToVis}}"
+                                        ToolTip="已开启 AI-Tool 联动，切号统一在「账号管理」页执行以保障独立指纹与桌面独占"
+                                        Command="{Binding GoToPageCommand}" CommandParameter="accounts" Margin="0,0,8,0"/>
                                 <Button Style="{DynamicResource BtnGhost}" Content="管理账号 →"
+                                        Visibility="{Binding IsLocalStandaloneMode, Converter={StaticResource BoolToVis}}"
                                         Command="{Binding GoToPageCommand}" CommandParameter="accounts"/>
                             </StackPanel>
                         </Grid>
@@ -554,16 +561,16 @@
                                 </Grid.ColumnDefinitions>
                                 <Border Grid.Column="0" Style="{DynamicResource CardInset}">
                                     <StackPanel>
-                                        <TextBlock Text="↑ 上行速率" Style="{DynamicResource TextMuted}" FontSize="11"/>
+                                        <TextBlock Text="↑ 上行速率" Style="{DynamicResource TextMuted}" FontSize="10.5"/>
                                         <TextBlock Text="{Binding UpSpeedText}" FontFamily="{StaticResource Font.Mono}"
-                                                   FontSize="16" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,4,0,0"/>
+                                                   FontSize="14.5" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,3,0,0"/>
                                     </StackPanel>
                                 </Border>
                                 <Border Grid.Column="2" Style="{DynamicResource CardInset}">
                                     <StackPanel>
-                                        <TextBlock Text="↓ 下行速率" Style="{DynamicResource TextMuted}" FontSize="11"/>
+                                        <TextBlock Text="↓ 下行速率" Style="{DynamicResource TextMuted}" FontSize="10.5"/>
                                         <TextBlock Text="{Binding DownSpeedText}" FontFamily="{StaticResource Font.Mono}"
-                                                   FontSize="16" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,4,0,0"/>
+                                                   FontSize="14.5" FontWeight="SemiBold" Style="{DynamicResource TextBase}" Margin="0,3,0,0"/>
                                     </StackPanel>
                                 </Border>
                             </Grid>

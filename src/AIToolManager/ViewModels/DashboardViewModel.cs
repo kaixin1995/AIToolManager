@@ -91,6 +91,19 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     // 自动刷新快捷档位（"0"关闭 | "3" | "5" | "10" | "30" | "custom"）
     [ObservableProperty] private string _autoRefreshPresetKey = "5";
 
+    // 是否已开启 AI-Tool 云端联动（开启后由 AI-Tool 统一管理配额与切号，避免本机 IP 与服务端代理池撞车）
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsLocalStandaloneMode))]
+    [NotifyPropertyChangedFor(nameof(RefreshAllButtonLabel))]
+    [NotifyPropertyChangedFor(nameof(RefreshAllButtonTooltip))]
+    private bool _isAiToolSyncEnabled;
+
+    public bool IsLocalStandaloneMode => !IsAiToolSyncEnabled;
+    public string RefreshAllButtonLabel => IsAiToolSyncEnabled ? "拉取云端账号" : "刷新全部账号";
+    public string RefreshAllButtonTooltip => IsAiToolSyncEnabled
+        ? "从 AI-Tool 安全拉取最新 Antigravity / Codex 账号与额度（不从本机直连 Google API）"
+        : "向 Google 批量拉取所有启用账号的最新额度";
+
     // 三端安装状态（未安装时卡片显示“未安装”，快速启动按钮置灰不可点）
     [ObservableProperty] private bool _isClassicInstalled;
     [ObservableProperty] private bool _isIdeInstalled;
@@ -123,6 +136,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     public event Action<string>? NavigateRequested;
     public event Action? ProxyToggleRequested;
     public event Func<Task<(int Ok, int Fail)>>? RemoteQuotaRefreshRequested;
+    public event Func<Task>? CloudAccountsRefreshRequested;
     public event Func<SwitchTarget, string?, Task>? LaunchClientRequested;
     public event Action? AccountQuotaUpdated;
     public event Action<Account?, string>? ActiveAccountDetected;
@@ -150,6 +164,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
                 });
             AppServices.TrafficStats.Sampled += _trafficHandler;
         }
+        SyncAutoRefreshPresetFromConfig();
     }
 
     public void UpdateProxyState(ProxyState state)
@@ -343,7 +358,14 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     public void SyncAutoRefreshPresetFromConfig()
     {
         if (AppServices.Config is null) return;
+        IsAiToolSyncEnabled = AppServices.Config.AiToolSync?.Enabled == true;
         var cfg = AppServices.Config.AutoRefresh;
+        if (IsAiToolSyncEnabled)
+        {
+            AutoRefreshPresetKey = "0";
+            AutoRefreshStatusText = "已由 AI-Tool 托管配额（本机定时刷新已暂停）";
+            return;
+        }
         if (!cfg.Enabled)
         {
             AutoRefreshPresetKey = "0";
@@ -363,6 +385,12 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     public void SetAutoRefreshInterval(string minutesText)
     {
         if (AppServices.Config is null) return;
+        if (AppServices.Config.AiToolSync?.Enabled == true)
+        {
+            SyncAutoRefreshPresetFromConfig();
+            Toast?.Invoke("已启用 AI-Tool 联动，配额由 AI-Tool 统一管理，本机定时刷新保持暂停");
+            return;
+        }
         if (!int.TryParse(minutesText, out var minutes)) return;
         if (minutes <= 0)
         {
@@ -385,6 +413,12 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     public async Task RefreshCurrentAccountQuotaAsync()
     {
         if (IsBusy) return;
+        if (AppServices.Config?.AiToolSync?.Enabled == true)
+        {
+            Toast?.Invoke("已启用 AI-Tool 联动，请在「账号管理」页通过 AI-Tool 刷新单账号额度");
+            NavigateRequested?.Invoke("accounts");
+            return;
+        }
         // 收集当前各已安装客户端正在使用的去重账号（通常为同一个当前账号）
         var targets = new[] { ClassicAccount, IdeAccount, AgyAccount }
             .Where(a => a is not null)
@@ -443,6 +477,11 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     private async Task RefreshSingleAccountAsync(Account? account)
     {
         if (account is null || IsBusy) return;
+        if (AppServices.Config?.AiToolSync?.Enabled == true)
+        {
+            Toast?.Invoke("已启用 AI-Tool 联动，请在「账号管理」页通过 AI-Tool 刷新单账号额度");
+            return;
+        }
         IsBusy = true;
         try
         {
@@ -468,6 +507,19 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         IsBusy = true;
         try
         {
+            if (AppServices.Config?.AiToolSync?.Enabled == true)
+            {
+                if (CloudAccountsRefreshRequested is not null)
+                {
+                    await CloudAccountsRefreshRequested.Invoke();
+                    Toast?.Invoke("已从 AI-Tool 同步最新云端账号与额度");
+                }
+                else
+                {
+                    Toast?.Invoke("已启用 AI-Tool 联动，请前往「账号管理」页拉取最新账号");
+                }
+                return;
+            }
             if (RemoteQuotaRefreshRequested is not null)
             {
                 var (ok, fail) = await RemoteQuotaRefreshRequested.Invoke();
@@ -490,6 +542,12 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public async Task SwitchToBestAsync()
     {
+        if (AppServices.Config?.AiToolSync?.Enabled == true)
+        {
+            Toast?.Invoke("已启用 AI-Tool 联动，请在「账号管理」页安全切号（保障独立指纹与桌面独占）");
+            NavigateRequested?.Invoke("accounts");
+            return;
+        }
         if (BestAccount is null) { Toast?.Invoke("没有可切换的账号"); return; }
         if (IsBusy) return;
         IsBusy = true;
@@ -691,14 +749,14 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         if (proxyRunning && proxyTargetEnabled)
         {
             proxyText = "⚡ 透明代理分流中";
-            proxyFg = "#0ea5e9";
-            proxyBg = "#220ea5e9";
+            proxyFg = "#2563eb";
+            proxyBg = "#1f2563eb";
         }
         else if (proxyTargetEnabled)
         {
             proxyText = "🛡 已纳入代理规则";
-            proxyFg = "#6366f1";
-            proxyBg = "#206366f1";
+            proxyFg = "#3b82f6";
+            proxyBg = "#1f3b82f6";
         }
         else
         {

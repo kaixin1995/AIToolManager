@@ -27,16 +27,9 @@ public sealed record GoogleAiToolSwitchResult(
     string? FingerprintShort,
     string? Email);
 
-public sealed record LocalDeviceProfileSyncSummary(
-    int Matched,
-    int Bound,
-    int AlreadyBound,
-    int SkippedNoLocalProfile,
-    int Failed);
-
 /// <summary>
 /// AI-Tool 托管 Antigravity (Google) 账号的本地安全切号与指纹隔离守护服务：
-/// 1. 严格遵循「一账号一固定设备指纹」原则：优先保留老号原指纹上报固化至 AI-Tool，切号时把 AI-Tool 下发的专属 4 元组指纹随凭据原子写入本地；
+/// 1. 严格遵循「一账号一固定设备指纹」原则：以 AI-Tool 服务端为唯一指纹权威，切号时直接将 AI-Tool 下发的专属 4 元组指纹随凭据原子写入本地（绝不反向覆盖服务端指纹）；
 /// 2. 复用 SwitchService.SwitchAllInstalledAsync（先关运行中客户端释放锁 → 写入专属指纹与凭据 → 仅重开原已打开程序），防串号与防风控；
 /// 3. 维护 google-timeline.json 切号时间线，支撑本机 Antigravity 调用日志精准归属回传 AI-Tool。
 /// </summary>
@@ -60,103 +53,6 @@ public sealed class GoogleAiToolSwitchService
     }
 
     public string TimelinePath => _timelinePath;
-
-    /// <summary>
-    /// 切号前置老号指纹保护：若 AI-Tool 中该账号尚未绑定设备指纹，但本地 AccountStore 已有同邮箱账号且带有原指纹，
-    /// 则先将本地原指纹安全固化到 AI-Tool（force=false），避免老号被分配新指纹触发风控。
-    /// </summary>
-    public async Task<bool> TryPreserveLegacyLocalFingerprintAsync(
-        SyncGoogleAccountDto remoteAccount,
-        AccountStore accountStore,
-        AiToolSyncClient client,
-        string baseUrl,
-        string plainToken,
-        string? clientId,
-        CancellationToken ct = default)
-    {
-        if (remoteAccount.HasDeviceProfile || string.IsNullOrWhiteSpace(remoteAccount.Email))
-            return false;
-
-        var localMatch = accountStore.ListAll().FirstOrDefault(a =>
-            string.Equals(a.Email, remoteAccount.Email, StringComparison.OrdinalIgnoreCase)
-            && a.DeviceProfile is not null);
-        if (localMatch?.DeviceProfile is null)
-            return false;
-
-        try
-        {
-            var res = await client.BindGoogleDeviceProfileAsync(
-                baseUrl, plainToken, clientId, remoteAccount.Id, localMatch.DeviceProfile, force: false, ct).ConfigureAwait(false);
-            if (res.Updated)
-            {
-                AppLog.Info($"[google-sync] 已自动保留老号 {remoteAccount.Email} 的本地设备指纹（#{res.DeviceProfileFingerprint}）并固化至 AI-Tool");
-                return true;
-            }
-        }
-        catch (AiToolSyncException ex) when (ex.StatusCode == 409)
-        {
-            // 服务端已有指纹，安全忽略
-        }
-        catch (Exception ex)
-        {
-            AppLog.Warn($"[google-sync] 预绑定老号指纹失败（将继续使用服务端指纹）：{ex.Message}");
-        }
-        return false;
-    }
-
-    /// <summary>批量将本地已有老号的设备指纹原样同步绑定至 AI-Tool（仅填补远端空缺，不覆盖已有指纹）。</summary>
-    public async Task<LocalDeviceProfileSyncSummary> SyncLocalDeviceProfilesToAiToolAsync(
-        IReadOnlyList<SyncGoogleAccountDto> remoteAccounts,
-        AccountStore accountStore,
-        AiToolSyncClient client,
-        string baseUrl,
-        string plainToken,
-        string? clientId,
-        CancellationToken ct = default)
-    {
-        var localByEmail = new Dictionary<string, Account>(StringComparer.OrdinalIgnoreCase);
-        foreach (var a in accountStore.ListAll())
-        {
-            if (!string.IsNullOrWhiteSpace(a.Email))
-                localByEmail[a.Email.Trim()] = a;
-        }
-
-        int matched = 0, bound = 0, alreadyBound = 0, skippedNoLocal = 0, failed = 0;
-        foreach (var remote in remoteAccounts)
-        {
-            if (string.IsNullOrWhiteSpace(remote.Email)) continue;
-            if (!localByEmail.TryGetValue(remote.Email.Trim(), out var local))
-                continue;
-            matched++;
-            if (local.DeviceProfile is null)
-            {
-                skippedNoLocal++;
-                continue;
-            }
-            if (remote.HasDeviceProfile)
-            {
-                alreadyBound++;
-                continue;
-            }
-            try
-            {
-                var res = await client.BindGoogleDeviceProfileAsync(
-                    baseUrl, plainToken, clientId, remote.Id, local.DeviceProfile, force: false, ct).ConfigureAwait(false);
-                if (res.Updated) bound++;
-                else alreadyBound++;
-            }
-            catch (AiToolSyncException ex) when (ex.StatusCode == 409)
-            {
-                alreadyBound++;
-            }
-            catch (Exception ex)
-            {
-                failed++;
-                AppLog.Warn($"[google-sync] 同步 {remote.Email} 本地指纹失败：{ex.Message}");
-            }
-        }
-        return new LocalDeviceProfileSyncSummary(matched, bound, alreadyBound, skippedNoLocal, failed);
-    }
 
     /// <summary>
     /// 将 AI-Tool 下发的 Google 凭据与专属设备指纹安全应用到本地所有已安装 Antigravity 客户端。

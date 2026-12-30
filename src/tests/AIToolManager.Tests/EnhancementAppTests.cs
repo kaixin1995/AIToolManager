@@ -742,31 +742,36 @@ public class EnhancementAppTests
 
     private static void CheckSidebar(Window window, string size, List<string> problems)
     {
-        var frame = (Border)window.Content;
-        var shell = (Grid)frame.Child;
-        var sidebar = (Border)shell.Children[0];
-        var dock = (DockPanel)sidebar.Child;
-        var brand = (Border)dock.Children[0];
-        var bottomTools = (StackPanel)dock.Children[1];
-        var navigation = (StackPanel)dock.Children[2];
+        var titleBar = (Border)window.FindName("TitleBarBorder");
+        var iconRail = (Border)window.FindName("IconRailBorder");
+        var sidebar = (Border)window.FindName("SidebarDrawer");
+        var drawerHeader = (Border)window.FindName("DrawerHeader");
+        var bottomTools = (StackPanel)window.FindName("DrawerFooter");
+        var navigation = (StackPanel)window.FindName("DrawerNavPanel");
         var buttons = navigation.Children.OfType<RadioButton>().ToList();
 
         Assert.Equal(
             ["仪表盘", "账号管理", "进程代理", "连接监控", "Antigravity 增强", "用量与费用", "运行日志", "系统设置"],
             buttons.Select(NavigationText));
 
-        // 导航列表没有滚动条：放不下的话最后几项会被裁掉。
-        // 容差取半个逻辑像素：开了排版取整后，尺寸会按物理像素取整，125% 缩放下 42 会变成 41.6，这不算放不下
+        // 顶部 36px 融合标题栏检查（展开完整侧栏时，44px 窄图标轨应隐藏以防左侧双排重复）
+        if (Math.Abs(titleBar.ActualHeight - 36) > PixelTolerance)
+            problems.Add($"[{size}] 顶部融合标题栏高度应为 36px，实际为 {titleBar.ActualHeight:0.#}px");
+        if (iconRail.Visibility != Visibility.Collapsed)
+            problems.Add($"[{size}] 展开侧栏时窄图标轨应隐藏避免重复导航，实际 Visibility={iconRail.Visibility}");
+        CollectTextProblems(Descendants(titleBar).OfType<TextBlock>(), titleBar, size, "标题栏", problems);
+
+        // 抽屉导航列表没有滚动条：放不下的话最后几项会被裁掉。
         if (navigation.DesiredSize.Height > navigation.ActualHeight + PixelTolerance)
             problems.Add($"[{size}] 导航列表需要 {navigation.DesiredSize.Height:0.0}px，实际只有 {navigation.ActualHeight:0.0}px");
-        if (Top(navigation, sidebar) < Bottom(brand, sidebar) - PixelTolerance)
-            problems.Add($"[{size}] 导航列表与品牌区重叠");
+        if (Top(navigation, sidebar) < Bottom(drawerHeader, sidebar) - PixelTolerance)
+            problems.Add($"[{size}] 导航列表与抽屉头部搜索区重叠");
         if (Bottom(navigation, sidebar) > Top(bottomTools, sidebar) + PixelTolerance)
             problems.Add($"[{size}] 导航列表与底部工具区重叠（列表底部 {Bottom(navigation, sidebar):0.#}，工具区顶部 {Top(bottomTools, sidebar):0.#}）");
 
-        foreach (var element in new FrameworkElement[] { brand, navigation, bottomTools }.Concat(buttons))
-            CollectClipping(element, sidebar, problems, size, "侧栏");
-        CollectTextProblems(Descendants(sidebar).OfType<TextBlock>(), sidebar, size, "侧栏", problems);
+        foreach (var element in new FrameworkElement[] { drawerHeader, navigation, bottomTools }.Concat(buttons))
+            CollectClipping(element, sidebar, problems, size, "侧栏抽屉");
+        CollectTextProblems(Descendants(sidebar).OfType<TextBlock>(), sidebar, size, "侧栏抽屉", problems);
     }
 
     private static void CheckPage(FrameworkElement view, string size, string page, List<string> problems)

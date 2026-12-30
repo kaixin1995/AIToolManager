@@ -17,6 +17,7 @@ public sealed class TrayService : IDisposable
     private readonly Window _mainWindow;
     private readonly Func<string, Task> _quickSwitchById;
     private readonly WinForms.ToolStripMenuItem _accountsMenu;
+    private readonly WinForms.ToolStripMenuItem _refreshItem;
     private readonly WinForms.ToolStripMenuItem _proxyItem;
     private readonly WinForms.ToolStripMenuItem _enhancementItem;
     private int _disposed;
@@ -78,14 +79,14 @@ public sealed class TrayService : IDisposable
         };
         _menu.Items.Add(_enhancementItem);
 
-        var refreshItem = new WinForms.ToolStripMenuItem("立即刷新全部配额");
-        refreshItem.Click += (_, _) =>
+        _refreshItem = new WinForms.ToolStripMenuItem("立即刷新全部配额");
+        _refreshItem.Click += (_, _) =>
         {
             if (Volatile.Read(ref _disposed) != 0) return;
             try { refreshAllQuotas(); }
             catch (Exception ex) { AppLog.Error($"托盘刷新配额异常：{ex.Message}", ex); }
         };
-        _menu.Items.Add(refreshItem);
+        _menu.Items.Add(_refreshItem);
         _menu.Items.Add(new WinForms.ToolStripSeparator());
 
         _accountsMenu = new WinForms.ToolStripMenuItem("快速切号（全端同步）");
@@ -141,6 +142,8 @@ public sealed class TrayService : IDisposable
         if (Volatile.Read(ref _disposed) != 0) return;
         try
         {
+            _refreshItem.Text = "立即刷新全部配额";
+            _accountsMenu.Text = "快速切号（全端同步）";
             _accountsMenu.DropDownItems.Clear();
             int idx = 1;
             foreach (var (id, email, label) in accounts.Take(9))
@@ -159,6 +162,25 @@ public sealed class TrayService : IDisposable
                 _accountsMenu.DropDownItems.Add("（暂无账号）", null, (_, _) => { });
         }
         catch (ObjectDisposedException) { /* 退出竞态忽略 */ }
+    }
+
+    /// <summary>启用 AI-Tool 联动后切换托盘菜单文案，防止从托盘误走本地直切绕过桌面独占与独立指纹。</summary>
+    public void SetAiToolManagedMode(Action openAccountsPage)
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        try
+        {
+            _refreshItem.Text = "立即同步 AI-Tool 云端账号";
+            _accountsMenu.Text = "快速切号（AI-Tool 托管）";
+            _accountsMenu.DropDownItems.Clear();
+            _accountsMenu.DropDownItems.Add("打开「账号管理」安全切号…", null, (_, _) =>
+            {
+                if (Volatile.Read(ref _disposed) != 0) return;
+                ShowMain();
+                _mainWindow.Dispatcher.BeginInvoke(openAccountsPage);
+            });
+        }
+        catch (ObjectDisposedException) { }
     }
 
     public void UpdateProxyState(Core.Proxy.Controller.ProxyState state)

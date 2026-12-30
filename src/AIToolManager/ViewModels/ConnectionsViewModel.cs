@@ -88,13 +88,13 @@ public sealed partial class PlatformExitCardVm : ObservableObject
 
 public sealed partial class ConnectionRowVm : ObservableObject
 {
-    private static readonly Brush BrushAntigravity = ConnectionsViewModel.CreateFrozenBrush("#7C6CFF");
-    private static readonly Brush BrushCodex = ConnectionsViewModel.CreateFrozenBrush("#10A37F");
-    private static readonly Brush BrushGenericAi = ConnectionsViewModel.CreateFrozenBrush("#64748B");
+    private static readonly Brush BrushAntigravity = ConnectionsViewModel.CreateFrozenBrush("#2563EB");
+    private static readonly Brush BrushCodex = ConnectionsViewModel.CreateFrozenBrush("#10B981");
+    private static readonly Brush BrushGenericAi = ConnectionsViewModel.CreateFrozenBrush("#71717A");
 
     private static readonly Brush BrushRouteProxy = ConnectionsViewModel.CreateFrozenBrush("#10B981");
     private static readonly Brush BrushRouteAppLocal = ConnectionsViewModel.CreateFrozenBrush("#F59E0B");
-    private static readonly Brush BrushRouteDirect = ConnectionsViewModel.CreateFrozenBrush("#EF4444");
+    private static readonly Brush BrushRouteDirect = ConnectionsViewModel.CreateFrozenBrush("#F43F5E");
 
     public long Id { get; }
     public string StableKey { get; }
@@ -303,13 +303,13 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _selectedFamilyFilter = "全部程序";
     [ObservableProperty] private string _searchKeyword = "";
 
-    // 表头与行共享的可自由拖拽列宽（支持表头 GridSplitter 实时拉宽展开）
-    [ObservableProperty] private GridLength _colTimeWidth = new(82);
-    [ObservableProperty] private GridLength _colProcWidth = new(146);
-    [ObservableProperty] private GridLength _colTargetWidth = new(1.25, GridUnitType.Star);
-    [ObservableProperty] private GridLength _colRouteWidth = new(1.15, GridUnitType.Star);
-    [ObservableProperty] private GridLength _colTrafficWidth = new(130);
-    [ObservableProperty] private GridLength _colStateWidth = new(88);
+    // 表头与行共享的可自由拖拽列宽（支持表头 GridSplitter 实时拉宽展开，兼顾 1040px 窄窗不溢出）
+    [ObservableProperty] private GridLength _colTimeWidth = new(74);
+    [ObservableProperty] private GridLength _colProcWidth = new(124);
+    [ObservableProperty] private GridLength _colTargetWidth = new(1.2, GridUnitType.Star);
+    [ObservableProperty] private GridLength _colRouteWidth = new(1.1, GridUnitType.Star);
+    [ObservableProperty] private GridLength _colTrafficWidth = new(110);
+    [ObservableProperty] private GridLength _colStateWidth = new(78);
 
     private string? _expandedRowKey;
 
@@ -351,13 +351,14 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
 
     public event Action<string>? Toast;
     public Func<Task>? StartProxyHandler { get; set; }
+    public Func<string, Task>? EnsureProxyTargetEnabledHandler { get; set; }
 
     public ConnectionsViewModel()
     {
         PlatformRoutes = new ObservableCollection<PlatformExitCardVm>
         {
-            new("antigravity", "Antigravity (Google)", "#7C6CFF", new Thickness(0, 0, 6, 0)),
-            new("codex", "Codex (OpenAI)", "#10A37F", new Thickness(6, 0, 0, 0)),
+            new("antigravity", "Antigravity (Google)", "#2563EB", new Thickness(0, 0, 5, 0)),
+            new("codex", "Codex (OpenAI)", "#10B981", new Thickness(5, 0, 0, 0)),
         };
 
         SyncProxyStateBanner();
@@ -511,12 +512,12 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ResetColumnWidths()
     {
-        ColTimeWidth = new GridLength(82);
-        ColProcWidth = new GridLength(146);
-        ColTargetWidth = new GridLength(1.25, GridUnitType.Star);
-        ColRouteWidth = new GridLength(1.15, GridUnitType.Star);
-        ColTrafficWidth = new GridLength(130);
-        ColStateWidth = new GridLength(88);
+        ColTimeWidth = new GridLength(74);
+        ColProcWidth = new GridLength(124);
+        ColTargetWidth = new GridLength(1.2, GridUnitType.Star);
+        ColRouteWidth = new GridLength(1.1, GridUnitType.Star);
+        ColTrafficWidth = new GridLength(110);
+        ColStateWidth = new GridLength(78);
     }
 
     [RelayCommand]
@@ -565,6 +566,16 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
         IsHijackingBypass = true;
         try
         {
+            if (EnsureProxyTargetEnabledHandler is not null)
+            {
+                if (bypassed.Any(s => string.Equals(s.AiFamily, "Codex", StringComparison.OrdinalIgnoreCase)
+                                      && s.ProcessLabel.Contains("Desktop", StringComparison.OrdinalIgnoreCase)))
+                    await EnsureProxyTargetEnabledHandler("codex-desktop").ConfigureAwait(true);
+                if (bypassed.Any(s => string.Equals(s.AiFamily, "Antigravity", StringComparison.OrdinalIgnoreCase)
+                                      && s.ProcessLabel.Contains("Desktop", StringComparison.OrdinalIgnoreCase)))
+                    await EnsureProxyTargetEnabledHandler("classic").ConfigureAwait(true);
+            }
+
             Func<Task> startProxy = StartProxyHandler ?? (() => Task.CompletedTask);
             await AIToolManager.App.Services.ClientLauncherService
                 .RestartBypassedDesktopClientsAsync(bypassed, startProxy, msg => Toast?.Invoke(msg))

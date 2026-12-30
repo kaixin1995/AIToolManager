@@ -38,6 +38,16 @@ public sealed class QuickLaunchSidebarBrandVm
     public IReadOnlyList<QuickLaunchSidebarItemVm> Items { get; init; } = Array.Empty<QuickLaunchSidebarItemVm>();
 }
 
+public sealed class CommandPaletteItemVm
+{
+    public string Id { get; init; } = "";
+    public string Title { get; init; } = "";
+    public string Category { get; init; } = "";
+    public string Shortcut { get; init; } = "";
+    public string Keywords { get; init; } = "";
+    public Action Execute { get; init; } = () => { };
+}
+
 public partial class MainViewModel : ObservableObject, IDisposable
 {
     private readonly Action<ProxyState>? _proxyStateHandler;
@@ -66,7 +76,20 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(IsPricingPage))]
     [NotifyPropertyChangedFor(nameof(IsLogsPage))]
     [NotifyPropertyChangedFor(nameof(IsSettingsPage))]
+    [NotifyPropertyChangedFor(nameof(CurrentPageTitle))]
     private string _currentPageKey = "dashboard";
+
+    public string CurrentPageTitle => CurrentPageKey switch
+    {
+        "accounts" => "账号管理",
+        "proxy" => "进程代理",
+        "connections" => "连接监控",
+        "enhancement" => "Antigravity 增强",
+        "pricing" => "用量与费用",
+        "logs" => "运行日志",
+        "settings" => "系统设置",
+        _ => "仪表盘",
+    };
 
     [ObservableProperty]
     private bool _isProxyRunning;
@@ -90,6 +113,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private int _accountCount;
 
     public string AppVersionText { get; } = BuildAppVersionText();
+    public string AppVersionShort { get; } = BuildAppVersionShort();
 
     private static string BuildAppVersionText()
     {
@@ -99,6 +123,150 @@ public partial class MainViewModel : ObservableObject, IDisposable
             ? $"v{ver.Major}.{ver.Minor}.{ver.Build}.{ver.Revision}"
             : $"v{ver.Major}.{ver.Minor}.{ver.Build}";
         return $"{text}  ·  Windows x64";
+    }
+
+    private static string BuildAppVersionShort()
+    {
+        var ver = Assembly.GetExecutingAssembly().GetName().Version;
+        if (ver is null) return "v1.1.0";
+        return ver.Revision > 0
+            ? $"v{ver.Major}.{ver.Minor}.{ver.Build}.{ver.Revision}"
+            : $"v{ver.Major}.{ver.Minor}.{ver.Build}";
+    }
+
+    // 专业工作台可折叠次级抽屉 + 抽屉模式 + 抽屉内筛选 + Ctrl+K 快捷命令面板
+    [ObservableProperty] private bool _isDrawerExpanded = true;
+    [ObservableProperty] private string _drawerSearchText = "";
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsDrawerNavTab))]
+    [NotifyPropertyChangedFor(nameof(IsDrawerLaunchTab))]
+    private string _drawerSection = "all"; // all | nav | launch
+
+    public bool IsDrawerNavTab => DrawerSection is "all" or "nav";
+    public bool IsDrawerLaunchTab => DrawerSection is "all" or "launch";
+
+    [ObservableProperty] private bool _isCommandPaletteOpen;
+    [ObservableProperty] private string _commandPaletteQuery = "";
+    public ObservableCollection<CommandPaletteItemVm> FilteredPaletteCommands { get; } = new();
+    private List<CommandPaletteItemVm> _allPaletteCommands = new();
+
+    partial void OnDrawerSearchTextChanged(string value)
+    {
+        OnPropertyChanged(nameof(HasDrawerSearchText));
+        NotifyDrawerFilterChanged();
+    }
+
+    public bool HasDrawerSearchText => !string.IsNullOrWhiteSpace(DrawerSearchText);
+    public bool ShowDrawerNavDashboard => MatchesDrawerNav("仪表盘 dashboard overview 首页 总览");
+    public bool ShowDrawerNavAccounts => MatchesDrawerNav("账号管理 accounts antigravity codex 切号 配额");
+    public bool ShowDrawerNavProxy => MatchesDrawerNav("进程代理 proxy socks5 http dns netfilter");
+    public bool ShowDrawerNavConnections => MatchesDrawerNav("连接监控 connections 流量 出口 节点");
+    public bool ShowDrawerNavEnhancement => MatchesDrawerNav("antigravity 增强 enhancement 汉化 流光 速度");
+    public bool ShowDrawerNavPricing => MatchesDrawerNav("用量与费用 pricing usage token 统计 账单");
+    public bool ShowDrawerNavLogs => MatchesDrawerNav("运行日志 logs 调试 输出");
+    public bool ShowDrawerNavSettings => MatchesDrawerNav("系统设置 settings 主题 aitool 同步 令牌");
+
+    private bool MatchesDrawerNav(string haystack)
+    {
+        if (string.IsNullOrWhiteSpace(DrawerSearchText)) return true;
+        return haystack.Contains(DrawerSearchText.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void NotifyDrawerFilterChanged()
+    {
+        OnPropertyChanged(nameof(ShowDrawerNavDashboard));
+        OnPropertyChanged(nameof(ShowDrawerNavAccounts));
+        OnPropertyChanged(nameof(ShowDrawerNavProxy));
+        OnPropertyChanged(nameof(ShowDrawerNavConnections));
+        OnPropertyChanged(nameof(ShowDrawerNavEnhancement));
+        OnPropertyChanged(nameof(ShowDrawerNavPricing));
+        OnPropertyChanged(nameof(ShowDrawerNavLogs));
+        OnPropertyChanged(nameof(ShowDrawerNavSettings));
+    }
+
+    [RelayCommand]
+    private void ToggleDrawer() => IsDrawerExpanded = !IsDrawerExpanded;
+
+    [RelayCommand]
+    private void SetDrawerSection(string section)
+    {
+        DrawerSection = section is "nav" or "launch" ? section : "all";
+    }
+
+    [RelayCommand]
+    public void OpenCommandPalette()
+    {
+        RebuildCommandPalette();
+        CommandPaletteQuery = "";
+        RefreshCommandPaletteFilter();
+        IsCommandPaletteOpen = true;
+    }
+
+    [RelayCommand]
+    public void CloseCommandPalette() => IsCommandPaletteOpen = false;
+
+    partial void OnCommandPaletteQueryChanged(string value) => RefreshCommandPaletteFilter();
+
+    [RelayCommand]
+    public void ExecutePaletteCommand(CommandPaletteItemVm? item)
+    {
+        if (item is null) return;
+        IsCommandPaletteOpen = false;
+        item.Execute();
+    }
+
+    private void RebuildCommandPalette()
+    {
+        var items = new List<CommandPaletteItemVm>
+        {
+            new() { Id = "nav-dashboard", Title = "切换到：仪表盘", Category = "导航", Shortcut = "Alt+1", Keywords = "dashboard 首页 总览", Execute = () => Navigate("dashboard") },
+            new() { Id = "nav-accounts", Title = "切换到：账号管理", Category = "导航", Shortcut = "Alt+2", Keywords = "accounts 切号 antigravity codex", Execute = () => Navigate("accounts") },
+            new() { Id = "nav-proxy", Title = "切换到：进程代理", Category = "导航", Shortcut = "Alt+3", Keywords = "proxy 代理 驱动 socks5", Execute = () => Navigate("proxy") },
+            new() { Id = "nav-connections", Title = "切换到：连接监控", Category = "导航", Shortcut = "Alt+4", Keywords = "connections 出口 流量", Execute = () => Navigate("connections") },
+            new() { Id = "nav-enhancement", Title = "切换到：Antigravity 增强", Category = "导航", Shortcut = "Alt+5", Keywords = "enhancement 汉化 流光", Execute = () => Navigate("enhancement") },
+            new() { Id = "nav-pricing", Title = "切换到：用量与费用", Category = "导航", Shortcut = "Alt+6", Keywords = "pricing usage 费用 会话", Execute = () => Navigate("pricing") },
+            new() { Id = "nav-logs", Title = "切换到：运行日志", Category = "导航", Shortcut = "Alt+7", Keywords = "logs 日志", Execute = () => Navigate("logs") },
+            new() { Id = "nav-settings", Title = "切换到：系统设置", Category = "导航", Shortcut = "Alt+8", Keywords = "settings 设置 同步 主题", Execute = () => Navigate("settings") },
+            new() { Id = "act-theme", Title = IsDarkTheme ? "切换外观：纯净空气浅色模式" : "切换外观：曜石深色模式", Category = "外观", Shortcut = "Ctrl+Shift+T", Keywords = "theme dark light 主题 深色 浅色", Execute = ToggleTheme },
+            new() { Id = "act-drawer", Title = IsDrawerExpanded ? "折叠次级导航抽屉" : "展开次级导航抽屉", Category = "布局", Shortcut = "Ctrl+B", Keywords = "sidebar drawer 侧栏 抽屉 布局", Execute = ToggleDrawer },
+            new() { Id = "act-proxy", Title = IsProxyRunning ? "停止进程透明代理" : "启动进程透明代理", Category = "代理", Shortcut = "", Keywords = "proxy start stop 代理 开关", Execute = () => _ = ProxyVm.ToggleAsync() },
+            new() { Id = "act-refresh", Title = Accounts.IsAiToolSyncEnabled ? "同步 AI-Tool 云端账号与配额" : "刷新全部账号配额", Category = "账号", Shortcut = "", Keywords = "refresh quota aitool 刷新 配额 同步", Execute = () => _ = Dashboard.RefreshAllQuotasCommand.ExecuteAsync(null) },
+        };
+
+        foreach (var brand in QuickLaunchBrands)
+        {
+            foreach (var it in brand.Items)
+            {
+                if (!it.IsAvailable) continue;
+                var captured = it;
+                items.Add(new CommandPaletteItemVm
+                {
+                    Id = $"launch-{captured.Id}",
+                    Title = $"快速启动：{brand.Name} · {captured.Label}",
+                    Category = "启动",
+                    Shortcut = "",
+                    Keywords = $"launch open {brand.Name} {captured.Label}",
+                    Execute = () => _ = LaunchQuickItemAsync(captured),
+                });
+            }
+        }
+        _allPaletteCommands = items;
+    }
+
+    private void RefreshCommandPaletteFilter()
+    {
+        string q = CommandPaletteQuery?.Trim() ?? "";
+        FilteredPaletteCommands.Clear();
+        foreach (var item in _allPaletteCommands)
+        {
+            if (string.IsNullOrEmpty(q)
+                || item.Title.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || item.Category.Contains(q, StringComparison.OrdinalIgnoreCase)
+                || item.Keywords.Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                FilteredPaletteCommands.Add(item);
+            }
+        }
     }
 
     // 侧边栏常驻「当前激活账号」胶囊（任何页面一眼确认当前登录的是哪个账号）
@@ -176,11 +344,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Accounts.ActiveAccountDetected += UpdateActiveAccount;
         ProxyVm.TargetsConfigChanged += () => Dashboard.RefreshProxySummary();
         Connections.StartProxyHandler = () => ProxyVm.StartAsync();
+        Connections.EnsureProxyTargetEnabledHandler = key => ProxyVm.EnsureTargetEnabledForLaunchAsync(key);
         Dashboard.RemoteQuotaRefreshRequested += async () =>
         {
             var result = await Accounts.RefreshAllSilentlyAsync();
             await Dashboard.RefreshAsync();
             return result;
+        };
+        Dashboard.CloudAccountsRefreshRequested += async () =>
+        {
+            await Accounts.GoogleCloud.LoadFromAiToolAsync();
+            await Accounts.Codex.LoadFromAiToolAsync();
+            await Dashboard.RefreshAsync();
         };
 
         // 增强页与参考费用页不依赖进程代理的实时状态
@@ -201,11 +376,29 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         Accounts.PropertyChanged += (_, ev) =>
         {
-            if (ev.PropertyName == nameof(AccountsViewModel.TotalCount))
-                AccountCount = Accounts.TotalCount;
+            if (ev.PropertyName is nameof(AccountsViewModel.TotalCount) or nameof(AccountsViewModel.IsAiToolSyncEnabled))
+                UpdateSidebarAccountCount();
         };
+        Accounts.GoogleCloud.PropertyChanged += (_, ev) =>
+        {
+            if (ev.PropertyName == nameof(GoogleAiToolAccountsViewModel.TotalCount))
+                UpdateSidebarAccountCount();
+        };
+        Accounts.Codex.PropertyChanged += (_, ev) =>
+        {
+            if (ev.PropertyName == nameof(CodexAccountsViewModel.TotalCount))
+                UpdateSidebarAccountCount();
+        };
+        UpdateSidebarAccountCount();
 
         RebuildQuickLaunchBrands();
+    }
+
+    private void UpdateSidebarAccountCount()
+    {
+        AccountCount = Accounts.IsAiToolSyncEnabled
+            ? Accounts.GoogleCloud.TotalCount + Accounts.Codex.TotalCount
+            : Accounts.TotalCount;
     }
 
     private void ApplyEnhancementStatus(EnhancementStatus status)
@@ -401,7 +594,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
         }
         catch { }
-        var fallback = (SolidColorBrush)new BrushConverter().ConvertFromInvariantString("#38BDF8")!;
+        var fallback = (SolidColorBrush)new BrushConverter().ConvertFromInvariantString("#3B82F6")!;
         fallback.Freeze();
         return fallback;
     }
@@ -416,6 +609,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             await LaunchClientAsync(key);
             return;
         }
+
+        if (item.EnableProxyGuard && !string.IsNullOrWhiteSpace(key))
+            await ProxyVm.EnsureTargetEnabledForLaunchAsync(key);
 
         await ClientLauncherService.LaunchClientAsync(
             displayName: $"{item.BrandName} {item.Label}".Trim(),
@@ -458,14 +654,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             case "codex":
                 if (IsCodexDesktopInstalled)
+                {
+                    await ProxyVm.EnsureTargetEnabledForLaunchAsync("codex-desktop");
                     await LaunchExtraClientAsync("Codex Desktop", CodexDesktopExePath, isCli: false);
+                }
                 else
+                {
+                    await ProxyVm.EnsureTargetEnabledForLaunchAsync("codex-cli");
                     await LaunchExtraClientAsync("Codex CLI", CodexCliExePath, isCli: true);
+                }
                 return;
             case "codex-desktop":
+                await ProxyVm.EnsureTargetEnabledForLaunchAsync("codex-desktop");
                 await LaunchExtraClientAsync("Codex Desktop", CodexDesktopExePath, isCli: false);
                 return;
             case "codex-cli":
+                await ProxyVm.EnsureTargetEnabledForLaunchAsync("codex-cli");
                 await LaunchExtraClientAsync("Codex CLI", CodexCliExePath, isCli: true);
                 return;
         }
@@ -476,6 +680,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             "agy" or "cli" => (SwitchTarget.Agy, AgyExePath),
             _ => (SwitchTarget.Classic, ClassicExePath),
         };
+        await ProxyVm.EnsureTargetEnabledForLaunchAsync(normalized is "ide" or "agy" or "cli" ? normalized : "classic");
         await LaunchClientByTargetAsync(target, exePath);
     }
 
@@ -498,6 +703,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        Accounts.Dispose();
         Connections.Dispose();
         Enhancement.Dispose();
         if (_enhancementStatusHandler is not null)

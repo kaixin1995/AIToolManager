@@ -237,7 +237,9 @@ public sealed class CodexSyncBackgroundWorker : IDisposable
         {
             try
             {
-                await RunSyncOnceAsync(ct).ConfigureAwait(false);
+                // UsageDashboard 内部已按单会话 .db / .db-wal 的修改时间与长度做增量缓存，
+                // 开启 forceRefreshSources=true 几乎零开销且避免与 30s 外层整库缓存撞车造成长达 60s 的上报延迟。
+                await RunSyncOnceAsync(forceRefreshSources: true, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {

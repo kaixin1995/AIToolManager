@@ -769,14 +769,20 @@ public sealed class ProxyConnectionTracker
                     {
                         string? exe = null;
                         try { exe = p.MainModule?.FileName; } catch { }
-                        map[p.Id] = ("Codex", "ChatGPT Desktop", exe);
+                        map[p.Id] = ClientDiscoveryService.IsCodexDesktopPath(exe)
+                            ? ("Codex", "Codex Desktop", exe)
+                            : ("Codex", "ChatGPT Desktop", exe);
                         continue;
                     }
-                    if (name.Equals("node", StringComparison.OrdinalIgnoreCase))
+                    if (name.Equals("node", StringComparison.OrdinalIgnoreCase)
+                        || name.Equals("node_repl", StringComparison.OrdinalIgnoreCase))
                     {
                         string? exe = null;
                         try { exe = p.MainModule?.FileName; } catch { }
-                        if (!string.IsNullOrEmpty(exe) && exe.Contains("OpenAI.Codex", StringComparison.OrdinalIgnoreCase))
+                        if (!string.IsNullOrEmpty(exe)
+                            && (exe.Contains("OpenAI.Codex", StringComparison.OrdinalIgnoreCase)
+                                || exe.Contains(@"\OpenAI\Codex\", StringComparison.OrdinalIgnoreCase)
+                                || exe.Contains(@"\codex-runtimes\", StringComparison.OrdinalIgnoreCase)))
                             map[p.Id] = ("Codex", "Codex Runtime (Node)", exe);
                         continue;
                     }

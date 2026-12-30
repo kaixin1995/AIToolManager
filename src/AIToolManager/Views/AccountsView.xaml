@@ -12,7 +12,7 @@
         <conv:StringEqualsConverter x:Key="StrEq"/>
     </UserControl.Resources>
 
-    <Grid Margin="30,10,30,24">
+    <Grid Margin="18,14,18,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -21,79 +21,78 @@
         </Grid.RowDefinitions>
 
         <!-- 标题 + 操作栏 -->
-        <Grid Grid.Row="0" Margin="0,0,0,12">
+        <Grid Grid.Row="0" Margin="0,0,0,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <StackPanel Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center">
-                <WrapPanel VerticalAlignment="Center">
+            <Grid Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <WrapPanel Grid.Row="0" VerticalAlignment="Center">
                     <TextBlock Text="账号管理" Style="{DynamicResource TextTitle}" VerticalAlignment="Center"/>
-                    <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
-                            BorderThickness="1" CornerRadius="9" Padding="2" Margin="12,2,0,2" VerticalAlignment="Center">
+                    <Border Background="{DynamicResource Brush.Elevated}" BorderBrush="{DynamicResource Brush.Border}"
+                            BorderThickness="1" CornerRadius="7" Padding="2" Margin="10,1,0,1" VerticalAlignment="Center"
+                            Visibility="{Binding IsAiToolSyncEnabled, Converter={StaticResource BoolToVisibility}}">
                         <StackPanel Orientation="Horizontal">
-                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctProviderTab" Content="本地"
-                                         Padding="9,3.5" FontSize="11.5"
-                                         ToolTip="本机直接管理的 Antigravity 账号"
-                                         IsChecked="{Binding IsAntigravityTab, Mode=OneWay}"
-                                         Command="{Binding SwitchProviderTabCommand}" CommandParameter="antigravity"/>
                             <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctProviderTab" Content="Antigravity (AI-Tool)"
-                                         Padding="9,3.5" FontSize="11.5"
-                                         ToolTip="从 AI-Tool 安全拉取 Antigravity 账号（一账号一独立指纹 + 桌面独占防封号）"
+                                         Padding="8,3" FontSize="11"
+                                         ToolTip="从 AI-Tool 安全拉取 Antigravity 账号（AI-Tool 统一下发独立指纹 + 桌面独占防封号）"
                                          IsChecked="{Binding IsGoogleAiToolTab, Mode=OneWay}"
                                          Command="{Binding SwitchProviderTabCommand}" CommandParameter="google-aitool"/>
                             <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctProviderTab" Content="Codex (AI-Tool)"
-                                         Padding="9,3.5" FontSize="11.5"
+                                         Padding="8,3" FontSize="11"
                                          ToolTip="从 AI-Tool 安全拉取 Codex 账号（纯官方配置切号 + 用量回传）"
                                          IsChecked="{Binding IsCodexTab, Mode=OneWay}"
                                          Command="{Binding SwitchProviderTabCommand}" CommandParameter="codex"/>
                         </StackPanel>
                     </Border>
-                    <Border Style="{DynamicResource BadgeInfo}" Margin="10,2,0,2" VerticalAlignment="Center"
+                    <Border Style="{DynamicResource BadgeInfo}" Margin="8,1,0,1" VerticalAlignment="Center"
                             Visibility="{Binding IsAntigravityTab, Converter={StaticResource BoolToVisibility}}">
                         <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}">
                             <Run Text="{Binding TotalCount, Mode=OneWay}"/>
                             <Run Text=" 个账号"/>
                         </TextBlock>
                     </Border>
-                    <Border Style="{DynamicResource BadgeSuccess}" Margin="6,2,0,2" VerticalAlignment="Center"
+                    <Border Style="{DynamicResource BadgeSuccess}" Margin="5,1,0,1" VerticalAlignment="Center"
                             Visibility="{Binding IsAntigravityTab, Converter={StaticResource BoolToVisibility}}">
                         <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Success}">
                             <Run Text="可用 "/>
                             <Run Text="{Binding HealthyCount, Mode=OneWay}"/>
                         </TextBlock>
                     </Border>
-                    <Border CornerRadius="6" Padding="8,2.5" Margin="6,2,0,2" VerticalAlignment="Center"
-                            Background="#22a855f7" BorderBrush="#4da855f7" BorderThickness="1"
+                    <Border Style="{DynamicResource BadgeViolet}" Margin="5,1,0,1" VerticalAlignment="Center"
                             Visibility="{Binding IsAntigravityTab, Converter={StaticResource BoolToVisibility}}"
                             ToolTip="已解锁新一代模型（Gemini 4 Carbon / Argon / Neon / Hydrogen 或 Claude 5.5）的账号数量">
-                        <TextBlock Style="{DynamicResource BadgeText}" Foreground="#a855f7">
+                        <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Violet}">
                             <Run Text="✦ 新模型 "/>
                             <Run Text="{Binding NextGenCount, Mode=OneWay}"/>
                         </TextBlock>
                     </Border>
-                    <Border Style="{DynamicResource BadgeInfo}" Margin="10,2,0,2" VerticalAlignment="Center"
+                    <Border Style="{DynamicResource BadgeInfo}" Margin="8,1,0,1" VerticalAlignment="Center"
                             Visibility="{Binding IsGoogleAiToolTab, Converter={StaticResource BoolToVisibility}}">
                         <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}">
                             <Run Text="{Binding GoogleCloud.TotalCount, Mode=OneWay}"/>
                             <Run Text=" 个账号"/>
                         </TextBlock>
                     </Border>
-                    <Border Style="{DynamicResource BadgeSuccess}" Margin="6,2,0,2" VerticalAlignment="Center"
+                    <Border Style="{DynamicResource BadgeSuccess}" Margin="5,1,0,1" VerticalAlignment="Center"
                             Visibility="{Binding IsGoogleAiToolTab, Converter={StaticResource BoolToVisibility}}">
                         <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Success}">
                             <Run Text="可用 "/>
                             <Run Text="{Binding GoogleCloud.HealthyCount, Mode=OneWay}"/>
                         </TextBlock>
                     </Border>
-                    <Border Style="{DynamicResource BadgeInfo}" Margin="10,2,0,2" VerticalAlignment="Center"
+                    <Border Style="{DynamicResource BadgeInfo}" Margin="8,1,0,1" VerticalAlignment="Center"
                             Visibility="{Binding IsCodexTab, Converter={StaticResource BoolToVisibility}}">
                         <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}">
                             <Run Text="{Binding Codex.TotalCount, Mode=OneWay}"/>
                             <Run Text=" 个账号"/>
                         </TextBlock>
                     </Border>
-                    <Border Style="{DynamicResource BadgeSuccess}" Margin="6,2,0,2" VerticalAlignment="Center"
+                    <Border Style="{DynamicResource BadgeSuccess}" Margin="5,1,0,1" VerticalAlignment="Center"
                             Visibility="{Binding IsCodexTab, Converter={StaticResource BoolToVisibility}}">
                         <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Success}">
                             <Run Text="可用 "/>
@@ -101,24 +100,24 @@
                         </TextBlock>
                     </Border>
                 </WrapPanel>
-                <TextBlock Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"
+                <TextBlock Grid.Row="1" Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"
                            Visibility="{Binding IsAntigravityTab, Converter={StaticResource BoolToVisibility}}"
                            Text="新老模型套餐代际识别 · Gemini 4 与 Claude 统一双池配额 · 一键全端切号（自动闭启运行中程序）"/>
-                <TextBlock Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"
+                <TextBlock Grid.Row="1" Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"
                            Visibility="{Binding IsGoogleAiToolTab, Converter={StaticResource BoolToVisibility}}"
                            Text="从 AI-Tool 安全拉取 Antigravity 凭据 · 一账号一独立固定指纹 · 桌面独占防双开封号 · 用量回传"/>
-                <TextBlock Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"
+                <TextBlock Grid.Row="1" Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"
                            Visibility="{Binding IsCodexTab, Converter={StaticResource BoolToVisibility}}"
                            Text="从 AI-Tool 安全拉取 Codex OAuth 凭据 · 纯官方配置直连切号 · 本地调用日志自动回传 AI-Tool"/>
-            </StackPanel>
+            </Grid>
 
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
                         Visibility="{Binding IsAntigravityTab, Converter={StaticResource BoolToVisibility}}">
-                <Button Style="{DynamicResource BtnPrimary}" Content="＋ 添加账号" Margin="0,0,8,0"
+                <Button Style="{DynamicResource BtnPrimary}" Content="＋ 添加账号" Margin="0,0,6,0"
                         Click="OnAddAccount"/>
-                <Button Style="{DynamicResource BtnSecondary}" Content="批量导入" Margin="0,0,8,0"
+                <Button Style="{DynamicResource BtnSecondary}" Content="批量导入" Margin="0,0,6,0"
                         Click="OnImportTokens"/>
-                <Button Style="{DynamicResource BtnSecondary}" Content="导出备份" Margin="0,0,8,0"
+                <Button Style="{DynamicResource BtnSecondary}" Content="导出备份" Margin="0,0,6,0"
                         Command="{Binding ExportAccountsCommand}"/>
                 <Button Style="{DynamicResource BtnSecondary}" Content="刷新全部"
                         ToolTip="批量刷新所有启用账号的远端额度（单账号刷新请点下方对应卡片的「刷新」）"
@@ -127,33 +126,30 @@
 
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
                         Visibility="{Binding IsGoogleAiToolTab, Converter={StaticResource BoolToVisibility}}">
-                <Button Style="{DynamicResource BtnSecondary}" Content="同步指纹" Padding="12,8" Margin="0,0,8,0"
-                        ToolTip="将本机老号已有的设备指纹原样同步绑定回 AI-Tool（不覆盖已有指纹，防止老号换指纹触发风控）"
-                        Command="{Binding GoogleCloud.SyncLegacyFingerprintsCommand}"/>
-                <Button Style="{DynamicResource BtnSecondary}" Content="回传日志" Padding="12,8" Margin="0,0,8,0"
+                <Button Style="{DynamicResource BtnSecondary}" Content="回传日志" Margin="0,0,6,0"
                         ToolTip="立刻采集本机 Antigravity 对话请求记录并幂等回传至 AI-Tool"
                         Command="{Binding GoogleCloud.SyncUsageNowCommand}"/>
-                <Button Style="{DynamicResource BtnPrimary}" Content="拉取账号" Padding="14,8"
+                <Button Style="{DynamicResource BtnPrimary}" Content="拉取账号"
                         ToolTip="从 AI-Tool 安全拉取托管的 Antigravity (Google) 账号与配额"
                         Command="{Binding GoogleCloud.LoadFromAiToolCommand}"/>
             </StackPanel>
 
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
                         Visibility="{Binding IsCodexTab, Converter={StaticResource BoolToVisibility}}">
-                <Button Style="{DynamicResource BtnSecondary}" Content="官方配置" Padding="12,8" Margin="0,0,8,0"
+                <Button Style="{DynamicResource BtnSecondary}" Content="官方配置" Margin="0,0,6,0"
                         ToolTip="将 ~/.codex/config.toml 清理为纯官方配置（自动备份原文件）"
                         Command="{Binding Codex.RestoreOfficialConfigCommand}"/>
-                <Button Style="{DynamicResource BtnSecondary}" Content="回传日志" Padding="12,8" Margin="0,0,8,0"
+                <Button Style="{DynamicResource BtnSecondary}" Content="回传日志" Margin="0,0,6,0"
                         ToolTip="立刻扫描 ~/.codex/sessions 并幂等回传调用日志至 AI-Tool"
                         Command="{Binding Codex.SyncUsageNowCommand}"/>
-                <Button Style="{DynamicResource BtnPrimary}" Content="拉取账号" Padding="14,8"
+                <Button Style="{DynamicResource BtnPrimary}" Content="拉取账号"
                         ToolTip="从 AI-Tool 安全拉取最新的 Codex 账号与配额列表"
                         Command="{Binding Codex.LoadFromAiToolCommand}"/>
             </StackPanel>
         </Grid>
 
         <!-- 自动刷新频率快捷控制条 -->
-        <Border Grid.Row="1" Style="{DynamicResource CardInset}" Padding="14,7" Margin="0,0,0,14"
+        <Border Grid.Row="1" Style="{DynamicResource CardInset}" Padding="11,6" Margin="0,0,0,10"
                 Visibility="{Binding IsAntigravityTab, Converter={StaticResource BoolToVisibility}}">
             <Grid>
                 <Grid.ColumnDefinitions>
@@ -162,29 +158,29 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Primary}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <Ellipse Width="6" Height="6" Fill="{DynamicResource Brush.Primary}" Margin="0,0,7,0" VerticalAlignment="Center"/>
                     <TextBlock Text="{Binding AutoRefreshStatusText}" Style="{DynamicResource TextMuted}"
                                Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="自动刷新频率：" Style="{DynamicResource TextMuted}" FontSize="11.5"
-                               VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBlock Text="自动刷新频率：" Style="{DynamicResource TextMuted}" FontSize="11"
+                               VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <Border Background="{DynamicResource Brush.Base}" BorderBrush="{DynamicResource Brush.Border}"
-                            BorderThickness="1" CornerRadius="8" Padding="2">
+                            BorderThickness="1" CornerRadius="6" Padding="2">
                         <StackPanel Orientation="Horizontal">
-                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="关闭" Padding="9,4" FontSize="11.5"
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="关闭" Padding="8,3" FontSize="11"
                                          IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=0, Mode=OneWay}"
                                          Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="0"/>
-                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="3 分钟" Padding="9,4" FontSize="11.5"
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="3 分钟" Padding="8,3" FontSize="11"
                                          IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=3, Mode=OneWay}"
                                          Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="3"/>
-                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="5 分钟" Padding="9,4" FontSize="11.5"
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="5 分钟" Padding="8,3" FontSize="11"
                                          IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=5, Mode=OneWay}"
                                          Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="5"/>
-                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="10 分钟" Padding="9,4" FontSize="11.5"
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="10 分钟" Padding="8,3" FontSize="11"
                                          IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=10, Mode=OneWay}"
                                          Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="10"/>
-                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="30 分钟" Padding="9,4" FontSize="11.5"
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="30 分钟" Padding="8,3" FontSize="11"
                                          IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=30, Mode=OneWay}"
                                          Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="30"/>
                         </StackPanel>
@@ -194,91 +190,98 @@
         </Border>
 
         <!-- 分段筛选 + 搜索框 -->
-        <Grid Grid.Row="2" Margin="0,0,0,14"
+        <Grid Grid.Row="2" Margin="0,0,0,10"
               Visibility="{Binding IsAntigravityTab, Converter={StaticResource BoolToVisibility}}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <Border Grid.Column="0" Background="{DynamicResource Brush.Base3}"
+            <Border Grid.Column="0" Background="{DynamicResource Brush.Elevated}"
                     BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
-                    CornerRadius="10" Padding="3">
+                    CornerRadius="7" Padding="2">
                 <StackPanel Orientation="Horizontal">
-                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="全部"
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="全部" Padding="8,3.5"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=all, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="all"/>
-                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="正常"
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="正常" Padding="8,3.5"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=ok, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="ok"/>
-                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="异常"
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="异常" Padding="8,3.5"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=abnormal, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="abnormal"/>
-                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="✦ 新模型"
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="✦ 新模型" Padding="8,3.5"
                                  ToolTip="仅显示已解锁 Gemini 4 Argon / Neon 的新模型套餐账号"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=nextgen, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="nextgen"/>
-                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="旧模型"
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="旧模型" Padding="8,3.5"
                                  ToolTip="仅显示未解锁 Gemini 4 Argon / Neon（仅含默认 Hydrogen / Gemini 3.8 / Claude 4.6）的旧模型套餐账号"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=legacy, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="legacy"/>
-                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="ULTRA"
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="ULTRA" Padding="8,3.5"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=ultra, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="ultra"/>
-                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="PRO"
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="PRO" Padding="8,3.5"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=pro, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="pro"/>
-                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="FREE"
+                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctFilter" Content="FREE" Padding="8,3.5"
                                  IsChecked="{Binding StatusFilter, Converter={StaticResource StrEq}, ConverterParameter=free, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="free"/>
                 </StackPanel>
             </Border>
 
-            <Grid Grid.Column="2" Width="280">
-                <TextBox Style="{DynamicResource Input}" Padding="34,8,12,8"
+            <Grid Grid.Column="2" Width="228">
+                <TextBox Style="{DynamicResource Input}" Padding="28,5,10,5"
                          Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
                          Tag="搜索邮箱或备注名称…"/>
-                <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Left" Margin="12,0,0,0"
-                      Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.7" IsHitTestVisible="False"
+                <Path Width="13" Height="13" Stretch="Uniform" HorizontalAlignment="Left" Margin="9,0,0,0"
+                      Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.6" IsHitTestVisible="False"
                       Data="M11,19 A8,8 0 1,0 11,3 A8,8 0 1,0 11,19 M21,21 L16.65,16.65"/>
             </Grid>
         </Grid>
 
-        <!-- 账号卡片列表（虚拟化 ListBox，支持海量账号顺滑滚动） -->
+        <!-- 账号卡片列表（虚拟化 ListBox，空态采用 16×16 点阵画布 + 柔和细边框卡片） -->
         <Grid Grid.Row="3" Visibility="{Binding IsAntigravityTab, Converter={StaticResource BoolToVisibility}}">
-            <!-- 空状态 -->
-            <Border Style="{DynamicResource Card}" Padding="40,52" VerticalAlignment="Top"
+            <!-- 空状态（点阵画布） -->
+            <Border Style="{DynamicResource DotCanvasSurface}" VerticalAlignment="Stretch"
                     Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}">
-                <StackPanel HorizontalAlignment="Center" MaxWidth="360">
-                    <Border Width="54" Height="54" CornerRadius="15" Background="{DynamicResource Brush.PrimarySoft}"
-                            HorizontalAlignment="Center" Margin="0,0,0,16">
-                        <Path Width="24" Height="24" Stretch="Uniform"
-                              Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.8"
-                              Data="M16,21 V19 A4,4 0 0,0 12,15 H6 A4,4 0 0,0 2,19 V21 M9,11 A4,4 0 1,0 9,3 A4,4 0 1,0 9,11 M19,8 V14 M16,11 H22"/>
-                    </Border>
-                    <TextBlock Text="还没有添加任何账号" FontSize="16" FontWeight="SemiBold"
-                               Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
-                    <TextBlock Text="点击下方按钮通过 Google OAuth 登录或粘贴 Refresh Token，即可查看可用模型、配额并一键切换客户端。"
-                               Style="{DynamicResource TextMuted}" TextWrapping="Wrap" TextAlignment="Center"
-                               Margin="0,8,0,20"/>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                        <Button Style="{DynamicResource BtnPrimary}" Content="＋ 添加第一个账号"
-                                Click="OnAddAccount" Margin="0,0,10,0"/>
-                        <Button Style="{DynamicResource BtnSecondary}" Content="批量导入 Token"
-                                Click="OnImportTokens"/>
+                <Border Style="{DynamicResource Card}" MaxWidth="380" Padding="24,22"
+                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <StackPanel HorizontalAlignment="Center">
+                        <Border Width="42" Height="42" CornerRadius="10" Background="{DynamicResource Brush.PrimarySoft}"
+                                BorderBrush="{DynamicResource Brush.PrimaryBorder}" BorderThickness="1"
+                                HorizontalAlignment="Center" Margin="0,0,0,12">
+                            <Path Width="18" Height="18" Stretch="Uniform"
+                                  Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.65"
+                                  Data="M16,21 V19 A4,4 0 0,0 12,15 H6 A4,4 0 0,0 2,19 V21 M9,11 A4,4 0 1,0 9,3 A4,4 0 1,0 9,11 M19,8 V14 M16,11 H22"/>
+                        </Border>
+                        <TextBlock Text="还没有添加任何账号" FontSize="14" FontWeight="SemiBold"
+                                   Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
+                        <TextBlock Text="通过 Google OAuth 登录或粘贴 Refresh Token，即可监控模型配额并一键全端切号。"
+                                   Style="{DynamicResource TextMuted}" TextWrapping="Wrap" TextAlignment="Center"
+                                   Margin="0,6,0,16"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <Button Style="{DynamicResource BtnPrimary}" Content="＋ 添加第一个账号"
+                                    Click="OnAddAccount" Margin="0,0,8,0"/>
+                            <Button Style="{DynamicResource BtnSecondary}" Content="批量导入 Token"
+                                    Click="OnImportTokens"/>
+                        </StackPanel>
                     </StackPanel>
-                </StackPanel>
+                </Border>
             </Border>
 
-            <!-- 筛选无匹配 -->
-            <Border Style="{DynamicResource Card}" Padding="30,42" VerticalAlignment="Top"
+            <!-- 筛选无匹配（点阵画布） -->
+            <Border Style="{DynamicResource DotCanvasSurface}" VerticalAlignment="Stretch"
                     Visibility="{Binding ShowNoFilterMatch, Converter={StaticResource BoolToVisibility}}">
-                <StackPanel HorizontalAlignment="Center">
-                    <TextBlock Text="没有符合筛选条件的账号" FontSize="15" FontWeight="SemiBold"
-                               Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
-                    <TextBlock Text="请尝试清空搜索关键词或切换筛选状态。" Style="{DynamicResource TextMuted}"
-                               HorizontalAlignment="Center" Margin="0,6,0,0"/>
-                </StackPanel>
+                <Border Style="{DynamicResource Card}" MaxWidth="340" Padding="22,18"
+                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="没有符合筛选条件的账号" FontSize="13.5" FontWeight="SemiBold"
+                                   Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
+                        <TextBlock Text="请尝试清空搜索关键词或切换筛选状态。" Style="{DynamicResource TextMuted}"
+                                   HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Border>
             </Border>
 
             <!-- 账号列表（虚拟化 + 像素级平滑滚动） -->
@@ -309,13 +312,13 @@
                 </ListBox.ItemContainerStyle>
                 <ListBox.ItemTemplate>
                     <DataTemplate>
-                            <Border Margin="0,0,0,11" CornerRadius="14" Padding="0">
+                            <Border Margin="0,0,0,8" CornerRadius="10" Padding="0">
                                 <Border.Style>
                                     <Style TargetType="Border" BasedOn="{StaticResource CardInteractive}">
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding IsCurrentAccount}" Value="True">
                                                 <Setter Property="BorderBrush" Value="{DynamicResource Brush.Success}"/>
-                                                <Setter Property="BorderThickness" Value="1.5"/>
+                                                <Setter Property="BorderThickness" Value="1"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -327,18 +330,18 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
 
-                                    <!-- 当前使用账号左侧高亮色条 -->
-                                    <Border Grid.Column="0" Width="4" CornerRadius="14,0,0,14"
+                                    <!-- 当前使用账号左侧极细 3px 语义色条 -->
+                                    <Border Grid.Column="0" Width="3" CornerRadius="10,0,0,10"
                                             Background="{DynamicResource Brush.Success}"
                                             Visibility="{Binding IsCurrentAccount, Converter={StaticResource BoolToVisibility}}"/>
 
-                                    <Grid Grid.Column="1" Margin="18,14,18,14">
+                                    <Grid Grid.Column="1" Margin="14,11,14,11">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.05*" MinWidth="200"/>
-                                            <ColumnDefinition Width="12"/>
-                                            <ColumnDefinition Width="1.55*" MinWidth="316" MaxWidth="420"/>
-                                            <ColumnDefinition Width="12"/>
-                                            <ColumnDefinition Width="162"/>
+                                            <ColumnDefinition Width="1.05*" MinWidth="172"/>
+                                            <ColumnDefinition Width="10"/>
+                                            <ColumnDefinition Width="1.55*" MinWidth="288" MaxWidth="410"/>
+                                            <ColumnDefinition Width="10"/>
+                                            <ColumnDefinition Width="154"/>
                                         </Grid.ColumnDefinitions>
 
                                         <!-- ===== 左列：账号身份 + 生效端 + 套餐 + 优先级 + 可拉取模型能力徽章 ===== -->
@@ -729,28 +732,34 @@
                 </Grid>
             </Grid>
 
-            <!-- Codex 账号列表 / 空态 -->
+            <!-- Codex 账号列表 / 点阵空态 -->
             <Grid Grid.Row="2">
-                <Border Style="{DynamicResource Card}" Padding="36,44" VerticalAlignment="Top"
+                <Border Style="{DynamicResource DotCanvasSurface}" VerticalAlignment="Stretch"
                         Visibility="{Binding Codex.IsEmpty, Converter={StaticResource BoolToVisibility}}">
-                    <StackPanel HorizontalAlignment="Center" MaxWidth="420">
-                        <TextBlock Text="暂无已拉取的 Codex 账号" FontSize="15.5" FontWeight="SemiBold"
-                                   Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
-                        <TextBlock Text="请先在 AI-Tool「系统设置 → 安全 → 桌面客户端安全同步」签发令牌并填入本软件「系统设置」，然后点击右上角「拉取 AI-Tool 账号」。"
-                                   Style="{DynamicResource TextMuted}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,8,0,16"/>
-                        <Button Style="{DynamicResource BtnPrimary}" Content="立即拉取 AI-Tool 账号" HorizontalAlignment="Center"
-                                Command="{Binding Codex.LoadFromAiToolCommand}"/>
-                    </StackPanel>
+                    <Border Style="{DynamicResource Card}" MaxWidth="400" Padding="24,20"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="暂无已拉取的 Codex 账号" FontSize="14" FontWeight="SemiBold"
+                                       Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
+                            <TextBlock Text="请先在 AI-Tool「系统设置 → 安全 → 桌面客户端安全同步」签发令牌并填入本软件「系统设置」，然后点击右上角「拉取账号」。"
+                                       Style="{DynamicResource TextMuted}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,6,0,14"/>
+                            <Button Style="{DynamicResource BtnPrimary}" Content="立即拉取 AI-Tool 账号" HorizontalAlignment="Center"
+                                    Command="{Binding Codex.LoadFromAiToolCommand}"/>
+                        </StackPanel>
+                    </Border>
                 </Border>
 
-                <Border Style="{DynamicResource Card}" Padding="30,40" VerticalAlignment="Top"
+                <Border Style="{DynamicResource DotCanvasSurface}" VerticalAlignment="Stretch"
                         Visibility="{Binding Codex.ShowNoFilterMatch, Converter={StaticResource BoolToVisibility}}">
-                    <StackPanel HorizontalAlignment="Center">
-                        <TextBlock Text="没有匹配的 Codex 账号" FontSize="15" FontWeight="SemiBold"
-                                   Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
-                        <TextBlock Text="请尝试清空搜索关键词。" Style="{DynamicResource TextMuted}"
-                                   HorizontalAlignment="Center" Margin="0,6,0,0"/>
-                    </StackPanel>
+                    <Border Style="{DynamicResource Card}" MaxWidth="340" Padding="22,18"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="没有匹配的 Codex 账号" FontSize="13.5" FontWeight="SemiBold"
+                                       Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
+                            <TextBlock Text="请尝试清空搜索关键词。" Style="{DynamicResource TextMuted}"
+                                       HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </Border>
                 </Border>
 
                 <ListBox ItemsSource="{Binding Codex.FilteredAccounts}"
@@ -776,13 +785,13 @@
                     </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
                         <DataTemplate>
-                            <Border Margin="0,0,0,11" CornerRadius="14" Padding="0">
+                            <Border Margin="0,0,0,8" CornerRadius="10" Padding="0">
                                 <Border.Style>
                                     <Style TargetType="Border" BasedOn="{StaticResource CardInteractive}">
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding IsCurrentAccount}" Value="True">
                                                 <Setter Property="BorderBrush" Value="{DynamicResource Brush.Success}"/>
-                                                <Setter Property="BorderThickness" Value="1.5"/>
+                                                <Setter Property="BorderThickness" Value="1"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -793,18 +802,18 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
 
-                                    <!-- 当前使用账号左侧高亮色条 -->
-                                    <Border Grid.Column="0" Width="4" CornerRadius="14,0,0,14"
+                                    <!-- 当前使用账号左侧极细 3px 语义色条 -->
+                                    <Border Grid.Column="0" Width="3" CornerRadius="10,0,0,10"
                                             Background="{DynamicResource Brush.Success}"
                                             Visibility="{Binding IsCurrentAccount, Converter={StaticResource BoolToVisibility}}"/>
 
-                                    <Grid Grid.Column="1" Margin="18,15,18,15">
+                                    <Grid Grid.Column="1" Margin="14,11,14,11">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.2*" MinWidth="188"/>
-                                            <ColumnDefinition Width="16"/>
-                                            <ColumnDefinition Width="1.5*" MinWidth="300" MaxWidth="420"/>
-                                            <ColumnDefinition Width="16"/>
-                                            <ColumnDefinition Width="162"/>
+                                            <ColumnDefinition Width="1.15*" MinWidth="172"/>
+                                            <ColumnDefinition Width="12"/>
+                                            <ColumnDefinition Width="1.55*" MinWidth="288" MaxWidth="420"/>
+                                            <ColumnDefinition Width="12"/>
+                                            <ColumnDefinition Width="150"/>
                                         </Grid.ColumnDefinitions>
 
                                         <!-- 左列：身份 -->
@@ -1031,7 +1040,7 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" VerticalAlignment="Center" Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap"
-                           Text="每个账号绑定独立固定设备指纹（storage.json + serviceMachineId）；切号默认停用 AI-Tool 代理池确保桌面独占，先关进程再换指纹与凭据防封号。"/>
+                           Text="每个账号由 AI-Tool 统一管理并下发独立固定设备指纹（storage.json + serviceMachineId）；切号默认停用 AI-Tool 代理池确保桌面独占，先关进程再换指纹与凭据防封号。"/>
                 <Grid Grid.Column="1" Width="248" Margin="16,0,0,0">
                     <TextBox Style="{DynamicResource Input}" Padding="34,8,12,8"
                              Text="{Binding GoogleCloud.SearchText, UpdateSourceTrigger=PropertyChanged}"
@@ -1042,28 +1051,34 @@
                 </Grid>
             </Grid>
 
-            <!-- Antigravity (AI-Tool) 账号列表 / 空态 -->
+            <!-- Antigravity (AI-Tool) 账号列表 / 点阵空态 -->
             <Grid Grid.Row="2">
-                <Border Style="{DynamicResource Card}" Padding="36,44" VerticalAlignment="Top"
+                <Border Style="{DynamicResource DotCanvasSurface}" VerticalAlignment="Stretch"
                         Visibility="{Binding GoogleCloud.IsEmpty, Converter={StaticResource BoolToVisibility}}">
-                    <StackPanel HorizontalAlignment="Center" MaxWidth="440">
-                        <TextBlock Text="暂无已拉取的 Antigravity (AI-Tool) 账号" FontSize="15.5" FontWeight="SemiBold"
-                                   Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
-                        <TextBlock Text="请先在 AI-Tool「系统设置 → 安全 → 桌面客户端安全同步」授予 Antigravity 同步权限并填入本软件「系统设置」，然后点击右上角「拉取账号」。"
-                                   Style="{DynamicResource TextMuted}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,8,0,16"/>
-                        <Button Style="{DynamicResource BtnPrimary}" Content="立即拉取 AI-Tool 账号" HorizontalAlignment="Center"
-                                Command="{Binding GoogleCloud.LoadFromAiToolCommand}"/>
-                    </StackPanel>
+                    <Border Style="{DynamicResource Card}" MaxWidth="420" Padding="24,20"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="暂无已拉取的 Antigravity (AI-Tool) 账号" FontSize="14" FontWeight="SemiBold"
+                                       Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
+                            <TextBlock Text="请先在 AI-Tool「系统设置 → 安全 → 桌面客户端安全同步」授予 Antigravity 同步权限并填入本软件「系统设置」，然后点击右上角「拉取账号」。"
+                                       Style="{DynamicResource TextMuted}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,6,0,14"/>
+                            <Button Style="{DynamicResource BtnPrimary}" Content="立即拉取 AI-Tool 账号" HorizontalAlignment="Center"
+                                    Command="{Binding GoogleCloud.LoadFromAiToolCommand}"/>
+                        </StackPanel>
+                    </Border>
                 </Border>
 
-                <Border Style="{DynamicResource Card}" Padding="30,40" VerticalAlignment="Top"
+                <Border Style="{DynamicResource DotCanvasSurface}" VerticalAlignment="Stretch"
                         Visibility="{Binding GoogleCloud.ShowNoFilterMatch, Converter={StaticResource BoolToVisibility}}">
-                    <StackPanel HorizontalAlignment="Center">
-                        <TextBlock Text="没有匹配的 Antigravity 账号" FontSize="15" FontWeight="SemiBold"
-                                   Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
-                        <TextBlock Text="请尝试清空搜索关键词。" Style="{DynamicResource TextMuted}"
-                                   HorizontalAlignment="Center" Margin="0,6,0,0"/>
-                    </StackPanel>
+                    <Border Style="{DynamicResource Card}" MaxWidth="340" Padding="22,18"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <StackPanel HorizontalAlignment="Center">
+                            <TextBlock Text="没有匹配的 Antigravity 账号" FontSize="13.5" FontWeight="SemiBold"
+                                       Style="{DynamicResource TextBase}" HorizontalAlignment="Center"/>
+                            <TextBlock Text="请尝试清空搜索关键词。" Style="{DynamicResource TextMuted}"
+                                       HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                        </StackPanel>
+                    </Border>
                 </Border>
 
                 <ListBox ItemsSource="{Binding GoogleCloud.FilteredAccounts}"
@@ -1089,13 +1104,13 @@
                     </ListBox.ItemContainerStyle>
                     <ListBox.ItemTemplate>
                         <DataTemplate>
-                            <Border Margin="0,0,0,11" CornerRadius="14" Padding="0">
+                            <Border Margin="0,0,0,8" CornerRadius="10" Padding="0">
                                 <Border.Style>
                                     <Style TargetType="Border" BasedOn="{StaticResource CardInteractive}">
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding IsCurrentAccount}" Value="True">
                                                 <Setter Property="BorderBrush" Value="{DynamicResource Brush.Success}"/>
-                                                <Setter Property="BorderThickness" Value="1.5"/>
+                                                <Setter Property="BorderThickness" Value="1"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -1106,17 +1121,17 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
 
-                                    <Border Grid.Column="0" Width="4" CornerRadius="14,0,0,14"
+                                    <Border Grid.Column="0" Width="3" CornerRadius="10,0,0,10"
                                             Background="{DynamicResource Brush.Success}"
                                             Visibility="{Binding IsCurrentAccount, Converter={StaticResource BoolToVisibility}}"/>
 
-                                    <Grid Grid.Column="1" Margin="18,15,18,15">
+                                    <Grid Grid.Column="1" Margin="14,11,14,11">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.2*" MinWidth="188"/>
-                                            <ColumnDefinition Width="16"/>
-                                            <ColumnDefinition Width="1.5*" MinWidth="300" MaxWidth="420"/>
-                                            <ColumnDefinition Width="16"/>
-                                            <ColumnDefinition Width="162"/>
+                                            <ColumnDefinition Width="1.15*" MinWidth="172"/>
+                                            <ColumnDefinition Width="12"/>
+                                            <ColumnDefinition Width="1.55*" MinWidth="288" MaxWidth="420"/>
+                                            <ColumnDefinition Width="12"/>
+                                            <ColumnDefinition Width="150"/>
                                         </Grid.ColumnDefinitions>
 
                                         <!-- 左列：身份 + 桌面独占/代理状态 + 独立指纹标识 -->

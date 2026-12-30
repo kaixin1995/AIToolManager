@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.AiToolSync;
@@ -65,8 +66,8 @@ public sealed class GoogleAiToolAccountRowVm : ObservableObject
         ? $"独立指纹 #{Model.DeviceProfileFingerprint}"
         : "待分配独立指纹";
     public string FingerprintTooltip => Model.HasDeviceProfile
-        ? $"该账号已永久绑定独立设备指纹（#{Model.DeviceProfileFingerprint}），每次切号自动写入专属 storage.json / serviceMachineId，绝不与其他号混用"
-        : "尚未绑定指纹；首次切号时将优先保留本机老号原指纹或自动分配全局唯一独立指纹并固化到 AI-Tool";
+        ? $"该账号已在 AI-Tool 绑定独立设备指纹（#{Model.DeviceProfileFingerprint}），每次切号直接写入专属 storage.json / serviceMachineId，绝不覆盖服务端指纹"
+        : "尚未在 AI-Tool 绑定指纹；首次切号时将由 AI-Tool 自动分配并永久绑定全局唯一独立指纹";
 
     public bool CanSwitch => !Model.DisabledByUpstream && !Model.RequiresReauth && !Model.IsQuotaCooling;
     public string SwitchButtonLabel => IsCurrentAccount ? "✓ 当前使用" : "切换账号";
@@ -160,9 +161,12 @@ public sealed class GoogleAiToolAccountRowVm : ObservableObject
         : "#10B981";
 }
 
-/// <summary>账号管理页内嵌的「Antigravity (AI-Tool)」云端托管 Tab 控制器：独立设备指纹隔离 + 桌面独占防封号切号 + 日志回传。</summary>
-public partial class GoogleAiToolAccountsViewModel : ObservableObject
+/// <summary>账号管理页内嵌的「Antigravity (AI-Tool)」云端托管 Tab 控制器：由 AI-Tool 统一下发独立设备指纹 + 桌面独占防封号切号 + 日志回传。</summary>
+public partial class GoogleAiToolAccountsViewModel : ObservableObject, IDisposable
 {
+    private readonly Action<CodexSyncWorkerStatus>? _workerStatusHandler;
+    private int _disposed;
+
     [ObservableProperty] private ObservableCollection<GoogleAiToolAccountRowVm> _accounts = new();
     [ObservableProperty] private string _searchText = "";
     [ObservableProperty] private bool _isLoading;
@@ -175,6 +179,37 @@ public partial class GoogleAiToolAccountsViewModel : ObservableObject
 
     public event Action<string>? Toast;
     public event Func<Task>? AccountSwitchedAsync;
+
+    public GoogleAiToolAccountsViewModel()
+    {
+        if (AppServices.CodexSyncWorker is not null)
+        {
+            _workerStatusHandler = st =>
+            {
+                if (Volatile.Read(ref _disposed) != 0) return;
+                var dispatcher = Application.Current?.Dispatcher;
+                if (dispatcher is not null && !dispatcher.HasShutdownStarted)
+                    _ = dispatcher.BeginInvoke(() => ApplyWorkerStatus(st));
+                else
+                    ApplyWorkerStatus(st);
+            };
+            AppServices.CodexSyncWorker.StatusChanged += _workerStatusHandler;
+        }
+        RefreshLocalStatus();
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (_workerStatusHandler is not null && AppServices.CodexSyncWorker is not null)
+            AppServices.CodexSyncWorker.StatusChanged -= _workerStatusHandler;
+    }
+
+    private void ApplyWorkerStatus(CodexSyncWorkerStatus st)
+    {
+        UsageSyncSummaryText = $"日志回传：待传 {st.GooglePendingUsageCount} 条 · 累计 {st.GoogleTotalUploadedCount} 条"
+            + (st.LastGoogleUsageSyncAt is { } at ? $" · {at.ToLocalTime():HH:mm:ss}" : "");
+    }
 
     private List<GoogleAiToolAccountRowVm> _filtered = new();
     public List<GoogleAiToolAccountRowVm> FilteredAccounts => _filtered;
@@ -210,10 +245,7 @@ public partial class GoogleAiToolAccountsViewModel : ObservableObject
 
         var st = AppServices.CodexSyncWorker?.GetStatus();
         if (st is not null)
-        {
-            UsageSyncSummaryText = $"日志回传：待传 {st.GooglePendingUsageCount} 条 · 累计 {st.GoogleTotalUploadedCount} 条"
-                + (st.LastGoogleUsageSyncAt is { } at ? $" · {at.ToLocalTime():HH:mm:ss}" : "");
-        }
+            ApplyWorkerStatus(st);
     }
 
     [RelayCommand]
@@ -274,22 +306,15 @@ public partial class GoogleAiToolAccountsViewModel : ObservableObject
         try
         {
             // 1. 切换前先采集旧账号可能残留的本机 Antigravity 用量日志，确保精准归属
-            try { AppServices.GoogleUsageCollector?.CollectNewEvents(); } catch { }
+            try { AppServices.GoogleUsageCollector?.CollectNewEvents(forceRefresh: true); } catch { }
 
-            // 2. 老号指纹保护：若 AI-Tool 尚未绑定指纹但本机已有该邮箱老指纹，先原样固化至 AI-Tool
-            if (!row.HasDeviceProfile)
-            {
-                await AppServices.GoogleAiToolSwitcher.TryPreserveLegacyLocalFingerprintAsync(
-                    row.Model, AppServices.AccountStore, AppServices.AiToolSyncClient, sync.BaseUrl, token, sync.ClientId);
-            }
-
-            // 3. 向 AI-Tool 申请租约（默认开启桌面独占，原子停用 AI-Tool 代理池防双开封号）
+            // 2. 向 AI-Tool 申请租约（默认开启桌面独占，原子停用 AI-Tool 代理池防双开封号；设备指纹以 AI-Tool 服务端为唯一权威）
             var lease = await AppServices.AiToolSyncClient.LeaseGoogleCredentialAsync(
                 sync.BaseUrl, token, sync.ClientId, row.Id,
                 forceRefresh: false,
                 exclusiveDesktop: sync.ExclusiveDesktopGoogleLease);
 
-            // 4. 关闭运行中客户端 → 写入专属 4 元组设备指纹 → 写入凭据 → 重启原运行程序
+            // 3. 关闭运行中客户端 → 写入 AI-Tool 下发的专属 4 元组设备指纹 → 写入凭据 → 重启原运行程序
             var result = await AppServices.GoogleAiToolSwitcher.ApplyLeaseAsync(
                 lease, AppServices.AccountStore, AppServices.SwitchService, AppServices.Config!);
 
@@ -359,49 +384,6 @@ public partial class GoogleAiToolAccountsViewModel : ObservableObject
         finally
         {
             IsLoading = false;
-        }
-    }
-
-    [RelayCommand]
-    public async Task SyncLegacyFingerprintsAsync()
-    {
-        if (IsLoading) return;
-        var sync = AppServices.Config?.AiToolSync;
-        string? token = SyncTokenProtector.Unprotect(sync?.ProtectedSyncToken);
-        if (sync is null || !sync.Enabled || string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(sync.BaseUrl))
-        {
-            Toast?.Invoke("请先在「系统设置」启用并配置 AI-Tool 服务地址与同步令牌");
-            return;
-        }
-
-        IsLoading = true;
-        StatusBannerText = "正在比对本机老号设备指纹并同步固化至 AI-Tool…";
-        try
-        {
-            var list = await AppServices.AiToolSyncClient.ListGoogleAccountsAsync(sync.BaseUrl, token, sync.ClientId);
-            var summary = await AppServices.GoogleAiToolSwitcher.SyncLocalDeviceProfilesToAiToolAsync(
-                list, AppServices.AccountStore, AppServices.AiToolSyncClient, sync.BaseUrl, token, sync.ClientId);
-
-            // 同步完成后重拉一次列表展示最新指纹摘要
-            list = await AppServices.AiToolSyncClient.ListGoogleAccountsAsync(sync.BaseUrl, token, sync.ClientId);
-            RebuildRows(list);
-            IsConnected = true;
-
-            string msg = $"老号指纹同步完成：匹配 {summary.Matched} 个 · 新绑定 {summary.Bound} 个 · 已有指纹 {summary.AlreadyBound} 个"
-                + (summary.Failed > 0 ? $" · 失败 {summary.Failed} 个" : "");
-            StatusBannerText = msg;
-            Toast?.Invoke(msg);
-        }
-        catch (Exception ex)
-        {
-            string detail = FormatSyncError(ex);
-            StatusBannerText = $"指纹同步失败：{detail}";
-            Toast?.Invoke($"同步老号指纹失败：{detail}");
-        }
-        finally
-        {
-            IsLoading = false;
-            RefreshLocalStatus();
         }
     }
 

@@ -252,7 +252,23 @@ public class ProxyRuleComposerTests
 
         // Codex Desktop MSIX 兜底正则跨版本哈希升级依然生效
         Assert.Matches(ProxyRuleComposer.CodexDesktopFallbackMsixPattern,
-            @"\Device\HarddiskVolume3\Program Files\WindowsApps\OpenAI.Codex_2.9.99.0_x64__newHash\app\Codex.exe");
+            @"\Device\HarddiskVolume3\Program Files\WindowsApps\OpenAI.Codex_2.9.99.0_x64__newHash\app\ChatGPT.exe");
+
+        // Codex Desktop 后台 Rust API/WebSocket 引擎位于 %LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe 及 runtimes，必须 100% 命中
+        Assert.Matches(ProxyRuleComposer.CodexDesktopFallbackDirPattern,
+            @"C:\Users\me\AppData\Local\OpenAI\Codex\bin\61932a3e1699bb65\codex.exe");
+        Assert.Matches(ProxyRuleComposer.CodexDesktopFallbackDirPattern,
+            @"\Device\HarddiskVolume3\Users\me\AppData\Local\OpenAI\Codex\bin\61932a3e1699bb65\codex.exe");
+        Assert.Matches(ProxyRuleComposer.CodexDesktopFallbackDirPattern,
+            @"C:\Users\me\AppData\Local\OpenAI\Codex\runtimes\cua_node\768bc4e7dd468fe4\bin\node_repl.exe");
+        Assert.Matches(ProxyRuleComposer.CodexDesktopFallbackDirPattern,
+            @"C:\Users\me\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe");
+        Assert.DoesNotMatch(ProxyRuleComposer.CodexDesktopFallbackDirPattern,
+            @"C:\Program Files\nodejs\node.exe");
+
+        // Codex CLI 兜底正则同样覆盖 OpenAI\Codex\bin\<hash>\codex.exe
+        Assert.Matches(ProxyRuleComposer.CodexCliFallbackPathPattern,
+            @"C:\Users\me\AppData\Local\OpenAI\Codex\bin\61932a3e1699bb65\codex.exe");
 
         // Codex CLI 精确命中 npm vendor 里的原生 codex.exe，绝不拦截 node.exe
         var codexCliRule = Assert.Single(composed.Handle, r => r.Source == "Codex CLI");
@@ -296,8 +312,11 @@ public class ProxyRuleComposerTests
     [Fact]
     public void ClientDiscovery_ResolvesCodexNativeBinaryInsideNpmAndDistinguishesPaths()
     {
+        Assert.True(Core.Common.Discovery.ClientDiscoveryService.IsCodexDesktopPath(@"C:\Program Files\WindowsApps\OpenAI.Codex_1.0.0_x64__abc\app\ChatGPT.exe"));
         Assert.True(Core.Common.Discovery.ClientDiscoveryService.IsCodexDesktopPath(@"C:\Program Files\WindowsApps\OpenAI.Codex_1.0.0_x64__abc\app\Codex.exe"));
+        Assert.True(Core.Common.Discovery.ClientDiscoveryService.IsCodexDesktopPath(@"C:\Users\me\AppData\Local\OpenAI\Codex\bin\61932a3e1699bb65\codex.exe"));
         Assert.False(Core.Common.Discovery.ClientDiscoveryService.IsCodexDesktopPath(@"C:\Users\me\.cargo\bin\codex.exe"));
+        Assert.False(Core.Common.Discovery.ClientDiscoveryService.IsCodexDesktopPath(@"C:\Users\me\AppData\Roaming\npm\node_modules\@openai\codex\vendor\x86_64-pc-windows-msvc\codex\codex.exe"));
         Assert.True(Core.Common.Discovery.ClientDiscoveryService.IsScriptOrNodeWrapperPath(@"C:\Users\me\AppData\Roaming\npm\codex.cmd"));
         Assert.True(Core.Common.Discovery.ClientDiscoveryService.IsScriptOrNodeWrapperPath(@"C:\Program Files\nodejs\node.exe"));
         Assert.False(Core.Common.Discovery.ClientDiscoveryService.IsScriptOrNodeWrapperPath(@"C:\Users\me\.cargo\bin\codex.exe"));

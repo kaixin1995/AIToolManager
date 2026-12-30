@@ -10,7 +10,7 @@
         <conv:StatusToVisibilityConverter x:Key="KindMuted" MatchKind="muted"/>
     </UserControl.Resources>
 
-    <Grid Margin="30,10,30,24">
+    <Grid Margin="18,14,18,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -18,7 +18,7 @@
         </Grid.RowDefinitions>
 
         <!-- 页面头部 -->
-        <Grid Grid.Row="0" Margin="0,0,0,18">
+        <Grid Grid.Row="0" Margin="0,0,0,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
@@ -26,24 +26,24 @@
             <StackPanel Grid.Column="0">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="运行日志" Style="{DynamicResource TextTitle}"/>
-                    <Border Style="{DynamicResource BadgeMuted}" Margin="12,2,0,0">
-                        <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.ContentSub}">
+                    <Border Style="{DynamicResource BadgeMuted}" Margin="10,1,0,0">
+                        <TextBlock Style="{DynamicResource BadgeText}" FontFamily="{StaticResource Font.Mono}" Foreground="{DynamicResource Brush.ContentSub}">
                             <Run Text="{Binding TotalCount, Mode=OneWay}"/>
                             <Run Text=" 条记录"/>
                         </TextBlock>
                     </Border>
-                    <Border Style="{DynamicResource BadgeMuted}" Margin="8,2,0,0">
+                    <Border Style="{DynamicResource BadgeMuted}" Margin="6,1,0,0">
                         <TextBlock Text="{Binding RetentionBadgeText}" Style="{DynamicResource BadgeText}"
                                    Foreground="{DynamicResource Brush.ContentMuted}"/>
                     </Border>
                 </StackPanel>
                 <TextBlock Text="实时查看代理启停、OAuth 登录、自动配额刷新与切号执行日志（最新记录显示在最上方）"
-                           Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
+                           Style="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                <Button Style="{DynamicResource BtnSecondary}" Content="复制日志" Margin="0,0,8,0"
+                <Button Style="{DynamicResource BtnSecondary}" Content="复制日志" Margin="0,0,6,0"
                         Command="{Binding CopyFilteredCommand}"/>
-                <Button Style="{DynamicResource BtnSecondary}" Content="打开日志目录" Margin="0,0,8,0"
+                <Button Style="{DynamicResource BtnSecondary}" Content="打开日志目录" Margin="0,0,6,0"
                         Command="{Binding OpenLogsFolderCommand}"/>
                 <Button Style="{DynamicResource BtnGhost}" Content="清空视图"
                         Command="{Binding ClearViewCommand}"/>
@@ -51,17 +51,17 @@
         </Grid>
 
         <!-- 级别筛选 + 账号筛选 + 搜索 -->
-        <Grid Grid.Row="1" Margin="0,0,0,14">
+        <Grid Grid.Row="1" Margin="0,0,0,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="8"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <Border Grid.Column="0" Background="{DynamicResource Brush.Base3}"
+            <Border Grid.Column="0" Background="{DynamicResource Brush.Elevated}"
                     BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
-                    CornerRadius="10" Padding="3">
+                    CornerRadius="7" Padding="2">
                 <StackPanel Orientation="Horizontal">
                     <RadioButton Style="{DynamicResource SegmentTab}" GroupName="logFilter" Content="全部"
                                  IsChecked="{Binding LevelFilter, Converter={StaticResource StrEq}, ConverterParameter=all, Mode=OneWay}"
@@ -78,16 +78,16 @@
                 </StackPanel>
             </Border>
 
-            <ComboBox Grid.Column="2" Style="{DynamicResource Select}" Width="184"
+            <ComboBox Grid.Column="2" Style="{DynamicResource Select}" Width="168"
                       ItemsSource="{Binding AccountFilters}" SelectedItem="{Binding SelectedAccountFilter}"
                       DisplayMemberPath="Label"/>
 
-            <Grid Grid.Column="4" Width="220">
-                <TextBox Style="{DynamicResource Input}" Padding="34,8,12,8"
+            <Grid Grid.Column="4" Width="210">
+                <TextBox Style="{DynamicResource Input}" Padding="28,5,10,5"
                          Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
                          Tag="过滤日志关键词…"/>
-                <Path Width="14" Height="14" Stretch="Uniform" HorizontalAlignment="Left" Margin="12,0,0,0"
-                      Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.7" IsHitTestVisible="False"
+                <Path Width="13" Height="13" Stretch="Uniform" HorizontalAlignment="Left" Margin="9,0,0,0"
+                      Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.6" IsHitTestVisible="False"
                       Data="M11,19 A8,8 0 1,0 11,3 A8,8 0 1,0 11,19 M21,21 L16.65,16.65"/>
             </Grid>
         </Grid>

@@ -13,7 +13,7 @@
         <conv:StatusToVisibilityConverter x:Key="KindMuted" MatchKind="muted"/>
     </UserControl.Resources>
 
-    <Grid Margin="28,8,28,20">
+    <Grid Margin="18,14,18,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -22,7 +22,7 @@
         </Grid.RowDefinitions>
 
         <!-- ==================== 1. 页面头部 ==================== -->
-        <Grid Grid.Row="0" Margin="0,0,0,14">
+        <Grid Grid.Row="0" Margin="0,0,0,10">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
                 <ColumnDefinition Width="Auto"/>
@@ -106,7 +106,7 @@
         </Grid>
 
         <!-- ==================== 2. AI 平台真实出口线路卡片（Antigravity / Codex） ==================== -->
-        <ItemsControl Grid.Row="1" ItemsSource="{Binding PlatformRoutes}" Margin="0,0,0,14">
+        <ItemsControl Grid.Row="1" ItemsSource="{Binding PlatformRoutes}" Margin="0,0,0,10">
             <ItemsControl.ItemsPanel>
                 <ItemsPanelTemplate>
                     <UniformGrid Columns="2"/>
@@ -193,61 +193,61 @@
         </ItemsControl>
 
         <!-- ==================== 3. 实时连接筛选与搜索栏（代理状态 × AI 程序交叉筛选） ==================== -->
-        <Grid Grid.Row="2" Margin="0,0,0,10">
+        <Grid Grid.Row="2" Margin="0,0,0,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition Width="8"/>
-                <ColumnDefinition Width="136"/>
-                <ColumnDefinition Width="8"/>
-                <ColumnDefinition Width="*" MinWidth="126"/>
-                <ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="6"/>
+                <ColumnDefinition Width="126"/>
+                <ColumnDefinition Width="6"/>
+                <ColumnDefinition Width="*" MinWidth="112"/>
+                <ColumnDefinition Width="6"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
 
-            <Border Grid.Column="0" Background="{DynamicResource Brush.Base3}"
+            <Border Grid.Column="0" Background="{DynamicResource Brush.Elevated}"
                     BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
-                    CornerRadius="10" Padding="3">
+                    CornerRadius="7" Padding="2">
                 <StackPanel Orientation="Horizontal">
-                    <RadioButton Style="{DynamicResource SegmentTab}" Padding="9,5.5" GroupName="connFilter" Content="全部"
+                    <RadioButton Style="{DynamicResource SegmentTab}" Padding="7,3.5" GroupName="connFilter" Content="全部"
                                  IsChecked="{Binding FilterKey, Converter={StaticResource StrEq}, ConverterParameter=all, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="all"/>
-                    <RadioButton Style="{DynamicResource SegmentTab}" Padding="9,5.5" GroupName="connFilter" Content="走代理"
+                    <RadioButton Style="{DynamicResource SegmentTab}" Padding="7,3.5" GroupName="connFilter" Content="走代理"
                                  IsChecked="{Binding FilterKey, Converter={StaticResource StrEq}, ConverterParameter=proxied, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="proxied"/>
-                    <RadioButton Style="{DynamicResource SegmentTab}" Padding="9,5.5" GroupName="connFilter"
+                    <RadioButton Style="{DynamicResource SegmentTab}" Padding="7,3.5" GroupName="connFilter"
                                  IsChecked="{Binding FilterKey, Converter={StaticResource StrEq}, ConverterParameter=direct, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="direct"
                                  ToolTip="只看真正直连公网、没有走代理的连接">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Ellipse Width="6" Height="6" Fill="{DynamicResource Brush.Error}" Margin="0,0,5,0" VerticalAlignment="Center"
+                            <Ellipse Width="5.5" Height="5.5" Fill="{DynamicResource Brush.Error}" Margin="0,0,4,0" VerticalAlignment="Center"
                                      Visibility="{Binding HasDirectUnproxied, Converter={StaticResource BoolToVis}}"/>
                             <TextBlock Text="未走代理" VerticalAlignment="Center"/>
                         </StackPanel>
                     </RadioButton>
-                    <RadioButton Style="{DynamicResource SegmentTab}" Padding="9,5.5" GroupName="connFilter" Content="自带代理"
+                    <RadioButton Style="{DynamicResource SegmentTab}" Padding="7,3.5" GroupName="connFilter" Content="自带代理"
                                  IsChecked="{Binding FilterKey, Converter={StaticResource StrEq}, ConverterParameter=applocal, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="applocal"
                                  ToolTip="只看由客户端自带/系统代理发往本地代理口的连接"/>
-                    <RadioButton Style="{DynamicResource SegmentTab}" Padding="9,5.5" GroupName="connFilter" Content="遥测"
+                    <RadioButton Style="{DynamicResource SegmentTab}" Padding="7,3.5" GroupName="connFilter" Content="遥测"
                                  IsChecked="{Binding FilterKey, Converter={StaticResource StrEq}, ConverterParameter=telemetry, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="telemetry"/>
-                    <RadioButton Style="{DynamicResource SegmentTab}" Padding="9,5.5" GroupName="connFilter" Content="活跃中"
+                    <RadioButton Style="{DynamicResource SegmentTab}" Padding="7,3.5" GroupName="connFilter" Content="活跃中"
                                  IsChecked="{Binding FilterKey, Converter={StaticResource StrEq}, ConverterParameter=active, Mode=OneWay}"
                                  Command="{Binding SetFilterCommand}" CommandParameter="active"/>
                 </StackPanel>
             </Border>
 
-            <ComboBox Grid.Column="2" Style="{DynamicResource Select}" Height="34"
+            <ComboBox Grid.Column="2" Style="{DynamicResource Select}" Height="30"
                       ItemsSource="{Binding FamilyFilterOptions}"
                       SelectedItem="{Binding SelectedFamilyFilter}"
                       ToolTip="按 AI 客户端程序分类筛选（可与左侧代理状态组合筛选）"/>
 
             <Grid Grid.Column="4">
-                <TextBox Style="{DynamicResource Input}" Padding="30,7,10,7" FontSize="12.5"
+                <TextBox Style="{DynamicResource Input}" Padding="26,5,8,5" FontSize="12"
                          Text="{Binding SearchKeyword, UpdateSourceTrigger=PropertyChanged}"
                          Tag="搜索域名 / IP / 进程…"/>
-                <Path Width="13.5" Height="13.5" Stretch="Uniform" HorizontalAlignment="Left" Margin="10,0,0,0"
-                      Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.7" IsHitTestVisible="False"
+                <Path Width="12.5" Height="12.5" Stretch="Uniform" HorizontalAlignment="Left" Margin="8,0,0,0"
+                      Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.6" IsHitTestVisible="False"
                       VerticalAlignment="Center"
                       Data="M11,19 A8,8 0 1,0 11,3 A8,8 0 1,0 11,19 M21,21 L16.65,16.65"/>
             </Grid>
@@ -265,22 +265,22 @@
                 </Grid.RowDefinitions>
 
                 <!-- 表头（支持拖动列边界自由调宽，双击分隔线恢复默认宽度） -->
-                <Border Grid.Row="0" Background="{DynamicResource Brush.Base3}"
+                <Border Grid.Row="0" Background="{DynamicResource Brush.Elevated}"
                         BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
-                        CornerRadius="14,14,0,0" Padding="14,9">
+                        CornerRadius="12,12,0,0" Padding="12,7">
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="{Binding ColTimeWidth, Mode=TwoWay}" MinWidth="68"/>
+                            <ColumnDefinition Width="{Binding ColTimeWidth, Mode=TwoWay}" MinWidth="64"/>
                             <ColumnDefinition Width="5"/>
-                            <ColumnDefinition Width="{Binding ColProcWidth, Mode=TwoWay}" MinWidth="96"/>
+                            <ColumnDefinition Width="{Binding ColProcWidth, Mode=TwoWay}" MinWidth="92"/>
                             <ColumnDefinition Width="5"/>
-                            <ColumnDefinition Width="{Binding ColTargetWidth, Mode=TwoWay}" MinWidth="120"/>
+                            <ColumnDefinition Width="{Binding ColTargetWidth, Mode=TwoWay}" MinWidth="104"/>
                             <ColumnDefinition Width="5"/>
-                            <ColumnDefinition Width="{Binding ColRouteWidth, Mode=TwoWay}" MinWidth="120"/>
+                            <ColumnDefinition Width="{Binding ColRouteWidth, Mode=TwoWay}" MinWidth="104"/>
                             <ColumnDefinition Width="5"/>
-                            <ColumnDefinition Width="{Binding ColTrafficWidth, Mode=TwoWay}" MinWidth="92"/>
+                            <ColumnDefinition Width="{Binding ColTrafficWidth, Mode=TwoWay}" MinWidth="88"/>
                             <ColumnDefinition Width="5"/>
-                            <ColumnDefinition Width="{Binding ColStateWidth, Mode=TwoWay}" MinWidth="78"/>
+                            <ColumnDefinition Width="{Binding ColStateWidth, Mode=TwoWay}" MinWidth="72"/>
                         </Grid.ColumnDefinitions>
 
                         <TextBlock Grid.Column="0" Text="时间" FontSize="11.5" FontWeight="SemiBold"
@@ -380,7 +380,7 @@
                                       Visibility="{Binding HasConnections, Converter={StaticResource BoolToVis}}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Padding="14,8.5" ToolTip="点击展开或收起完整连接详情（含程序路径、完整域名与一键复制）">
+                                    <Border Padding="12,8" ToolTip="点击展开或收起完整连接详情（含程序路径、完整域名与一键复制）">
                                         <Border.Style>
                                             <Style TargetType="Border">
                                                 <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
@@ -402,17 +402,17 @@
                                                                   CommandParameter="{Binding}"/>
                                                 </Grid.InputBindings>
                                                 <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="{Binding DataContext.ColTimeWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" MinWidth="68"/>
+                                                    <ColumnDefinition Width="{Binding DataContext.ColTimeWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" MinWidth="64"/>
                                                     <ColumnDefinition Width="5"/>
-                                                    <ColumnDefinition Width="{Binding DataContext.ColProcWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" MinWidth="96"/>
+                                                    <ColumnDefinition Width="{Binding DataContext.ColProcWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" MinWidth="92"/>
                                                     <ColumnDefinition Width="5"/>
-                                                    <ColumnDefinition Width="{Binding DataContext.ColTargetWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" MinWidth="120"/>
+                                                    <ColumnDefinition Width="{Binding DataContext.ColTargetWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" MinWidth="104"/>
                                                     <ColumnDefinition Width="5"/>
-                                                    <ColumnDefinition Width="{Binding DataContext.ColRouteWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" MinWidth="120"/>
+                                                    <ColumnDefinition Width="{Binding DataContext.ColRouteWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" MinWidth="104"/>
                                                     <ColumnDefinition Width="5"/>
-                                                    <ColumnDefinition Width="{Binding DataContext.ColTrafficWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" MinWidth="92"/>
+                                                    <ColumnDefinition Width="{Binding DataContext.ColTrafficWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" MinWidth="88"/>
                                                     <ColumnDefinition Width="5"/>
-                                                    <ColumnDefinition Width="{Binding DataContext.ColStateWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" MinWidth="78"/>
+                                                    <ColumnDefinition Width="{Binding DataContext.ColStateWidth, RelativeSource={RelativeSource AncestorType=UserControl}}" MinWidth="72"/>
                                                 </Grid.ColumnDefinitions>
 
                                                 <!-- 展开指示 + 时间 -->
@@ -575,15 +575,20 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
 
-                        <!-- 空状态提示 -->
-                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="24,42"
-                                    Visibility="{Binding HasConnections, Converter={StaticResource BoolToVis}, ConverterParameter=Invert}">
-                            <TextBlock Text="{Binding EmptyStateTitle}" FontSize="14" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource Brush.ContentSub}" HorizontalAlignment="Center"/>
-                            <TextBlock Text="{Binding EmptyStateHint}" FontSize="12" Margin="0,6,0,0"
-                                       Foreground="{DynamicResource Brush.ContentMuted}" HorizontalAlignment="Center"
-                                       TextAlignment="Center" TextWrapping="Wrap" MaxWidth="520"/>
-                        </StackPanel>
+                        <!-- 点阵画布空状态提示 -->
+                        <Border Background="{DynamicResource Brush.DotGridCanvas}" Padding="24,36"
+                                Visibility="{Binding HasConnections, Converter={StaticResource BoolToVis}, ConverterParameter=Invert}">
+                            <Border Style="{DynamicResource Card}" MaxWidth="460" Padding="20,16"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <StackPanel HorizontalAlignment="Center">
+                                    <TextBlock Text="{Binding EmptyStateTitle}" FontSize="13" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.Content}" HorizontalAlignment="Center"/>
+                                    <TextBlock Text="{Binding EmptyStateHint}" FontSize="11.5" Margin="0,5,0,0"
+                                               Foreground="{DynamicResource Brush.ContentMuted}" HorizontalAlignment="Center"
+                                               TextAlignment="Center" TextWrapping="Wrap"/>
+                                </StackPanel>
+                            </Border>
+                        </Border>
                     </Grid>
                 </ScrollViewer>
             </Grid>

@@ -6,10 +6,10 @@
         <views:InverseBoolConverter x:Key="InverseBoolConverter"/>
     </UserControl.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Margin="30,10,30,34" MaxWidth="920">
+        <StackPanel Margin="18,14,18,24" MaxWidth="980">
 
             <!-- 页面头部 -->
-            <Grid Margin="0,0,0,22">
+            <Grid Margin="0,0,0,12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
@@ -17,22 +17,22 @@
                 <StackPanel Grid.Column="0">
                     <TextBlock Text="系统设置" Style="{DynamicResource TextTitle}"/>
                     <TextBlock Text="外观主题 · 自动刷新 · 启动行为 · 客户端路径 · AI-Tool 安全联动 · 出站指纹"
-                               Style="{DynamicResource TextMuted}" Margin="0,5,0,0"/>
+                               Style="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                 </StackPanel>
                 <Button Grid.Column="1" Style="{DynamicResource BtnPrimary}" Content="保存设置"
-                        Command="{Binding SaveCommand}" MinWidth="116" VerticalAlignment="Center"/>
+                        Command="{Binding SaveCommand}" MinWidth="96" VerticalAlignment="Center"/>
             </Grid>
 
-            <!-- 外观主题 -->
-            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+            <!-- 外观主题（曜石深色 / 纯净空气浅色） -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,10">
                 <StackPanel>
-                    <TextBlock Text="外观主题" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
-                    <TextBlock Text="选择界面的视觉配色方案，切换后立即生效并自动持久化。"
-                               Style="{DynamicResource TextMuted}" Margin="0,0,0,14"/>
-                    <Grid Width="448" HorizontalAlignment="Left">
+                    <TextBlock Text="外观主题" Style="{DynamicResource TextSection}" Margin="0,0,0,2"/>
+                    <TextBlock Text="原生深浅双主题（曜石深色 / 纯净空气浅色），切换后立即生效并自动持久化。"
+                               Style="{DynamicResource TextMuted}" Margin="0,0,0,10"/>
+                    <Grid Width="420" HorizontalAlignment="Left">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="12"/>
+                            <ColumnDefinition Width="10"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <RadioButton Grid.Column="0" GroupName="theme" Cursor="Hand"
@@ -40,21 +40,20 @@
                                      Command="{Binding SetThemeCommand}" CommandParameter="Dark">
                             <RadioButton.Template>
                                 <ControlTemplate TargetType="RadioButton">
-                                    <Border x:Name="bd" Background="#0D1017" BorderBrush="{DynamicResource Brush.Border}"
-                                            BorderThickness="1.5" CornerRadius="11" Padding="14,12">
+                                    <Border x:Name="bd" Background="#0A0A0C" BorderBrush="{DynamicResource Brush.Border}"
+                                            BorderThickness="1" CornerRadius="10" Padding="12,10">
                                         <StackPanel>
-                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                                                <Border Width="28" Height="18" CornerRadius="4" Background="#121620" BorderBrush="#2A3245" BorderThickness="1" Margin="0,0,6,0"/>
-                                                <Border Width="18" Height="18" CornerRadius="4" Background="#7C6CFF"/>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,7">
+                                                <Border Width="26" Height="16" CornerRadius="4" Background="#16161A" BorderBrush="#29FFFFFF" BorderThickness="1" Margin="0,0,5,0"/>
+                                                <Border Width="16" Height="16" CornerRadius="4" Background="#2563EB"/>
                                             </StackPanel>
-                                            <TextBlock Text="Obsidian 深色" FontWeight="SemiBold" FontSize="13" Foreground="#F1F5F9"/>
-                                            <TextBlock Text="沉稳护眼 · 默认" FontSize="11" Foreground="#8895AA" Margin="0,2,0,0"/>
+                                            <TextBlock Text="曜石深色 (Obsidian)" FontWeight="SemiBold" FontSize="12" Foreground="#F4F4F5"/>
+                                            <TextBlock Text="#0a0a0c · 电光蓝强调" FontFamily="{StaticResource Font.Mono}" FontSize="10" Foreground="#71717A" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </Border>
                                     <ControlTemplate.Triggers>
                                         <Trigger Property="IsChecked" Value="True">
                                             <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource Brush.Primary}"/>
-                                            <Setter TargetName="bd" Property="BorderThickness" Value="2"/>
                                         </Trigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
@@ -66,21 +65,20 @@
                                      Command="{Binding SetThemeCommand}" CommandParameter="Light">
                             <RadioButton.Template>
                                 <ControlTemplate TargetType="RadioButton">
-                                    <Border x:Name="bd" Background="#F8FAFC" BorderBrush="{DynamicResource Brush.Border}"
-                                            BorderThickness="1.5" CornerRadius="11" Padding="14,12">
+                                    <Border x:Name="bd" Background="#FFFFFF" BorderBrush="{DynamicResource Brush.Border}"
+                                            BorderThickness="1" CornerRadius="10" Padding="12,10">
                                         <StackPanel>
-                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                                                <Border Width="28" Height="18" CornerRadius="4" Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1" Margin="0,0,6,0"/>
-                                                <Border Width="18" Height="18" CornerRadius="4" Background="#6355E8"/>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,7">
+                                                <Border Width="26" Height="16" CornerRadius="4" Background="#FAFAFA" BorderBrush="#E4E4E7" BorderThickness="1" Margin="0,0,5,0"/>
+                                                <Border Width="16" Height="16" CornerRadius="4" Background="#2563EB"/>
                                             </StackPanel>
-                                            <TextBlock Text="Pearl 浅色" FontWeight="SemiBold" FontSize="13" Foreground="#0F172A"/>
-                                            <TextBlock Text="明亮清爽 · 纸感" FontSize="11" Foreground="#64748B" Margin="0,2,0,0"/>
+                                            <TextBlock Text="纯净空气 (Air Light)" FontWeight="SemiBold" FontSize="12" Foreground="#09090B"/>
+                                            <TextBlock Text="#ffffff · 细边框通透" FontFamily="{StaticResource Font.Mono}" FontSize="10" Foreground="#71717A" Margin="0,2,0,0"/>
                                         </StackPanel>
                                     </Border>
                                     <ControlTemplate.Triggers>
                                         <Trigger Property="IsChecked" Value="True">
                                             <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource Brush.Primary}"/>
-                                            <Setter TargetName="bd" Property="BorderThickness" Value="2"/>
                                         </Trigger>
                                     </ControlTemplate.Triggers>
                                 </ControlTemplate>
@@ -91,10 +89,10 @@
             </Border>
 
             <!-- 双列：配额刷新 + 通用启动（严格等宽 2 列） -->
-            <Grid Margin="0,0,0,14">
+            <Grid Margin="0,0,0,10">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="14"/>
+                    <ColumnDefinition Width="10"/>
                     <ColumnDefinition Width="*"/>
                 </Grid.ColumnDefinitions>
                 <Border Grid.Column="0" Style="{DynamicResource Card}">
@@ -197,9 +195,9 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="44"/>
-                            <RowDefinition Height="44"/>
-                            <RowDefinition Height="44"/>
+                            <RowDefinition Height="36"/>
+                            <RowDefinition Height="36"/>
+                            <RowDefinition Height="36"/>
                         </Grid.RowDefinitions>
 
                         <TextBlock Grid.Row="0" Grid.Column="0" Text="Antigravity IDE" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
@@ -254,8 +252,8 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="42"/>
-                            <RowDefinition Height="42"/>
+                            <RowDefinition Height="36"/>
+                            <RowDefinition Height="36"/>
                         </Grid.RowDefinitions>
 
                         <TextBlock Grid.Row="0" Grid.Column="0" Text="AI-Tool 地址" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>

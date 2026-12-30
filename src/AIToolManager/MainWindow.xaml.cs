@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private DateTimeOffset? _lastAutoRefreshAt;
     private DateTimeOffset? _nextAutoRefreshAt;
     private bool? _activeAutoRefreshEnabled;
+    private bool? _activeAiToolSyncEnabled;
     private int _activeAutoRefreshIntervalMin;
     private string? _lastClientPathsKey;
     private bool _startupRefreshScheduled;
@@ -90,9 +91,21 @@ public partial class MainWindow : Window
 
         _vm.PropertyChanged += (_, ev) =>
         {
-            if (ev.PropertyName != nameof(MainViewModel.CurrentView)) return;
-            ContentHost.Content = GetOrCreateView(_vm.CurrentView);
-            SyncTrafficStatsPauseState();
+            if (ev.PropertyName == nameof(MainViewModel.CurrentView))
+            {
+                ContentHost.Content = GetOrCreateView(_vm.CurrentView);
+                SyncTrafficStatsPauseState();
+            }
+            else if (ev.PropertyName == nameof(MainViewModel.IsCommandPaletteOpen) && _vm.IsCommandPaletteOpen)
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (CommandPaletteList.Items.Count > 0)
+                        CommandPaletteList.SelectedIndex = 0;
+                    CommandPaletteInput.Focus();
+                    CommandPaletteInput.SelectAll();
+                }, DispatcherPriority.Input);
+            }
         };
 
         ContentHost.Content = _dashboardView;
@@ -147,9 +160,34 @@ public partial class MainWindow : Window
                 try { await _vm.ProxyVm.ToggleAsync(); }
                 catch (Exception ex) { AppLog.Error($"托盘切换代理失败：{ex.Message}", ex); }
             }),
-            refreshAllQuotas: () => Dispatcher.BeginInvoke(() => _ = RunAutoRefreshCycleAsync("托盘手动触发", notifyToast: true)),
+            refreshAllQuotas: () => Dispatcher.BeginInvoke(async () =>
+            {
+                try
+                {
+                    if (AppServices.Config?.AiToolSync?.Enabled == true)
+                    {
+                        await _vm.Accounts.GoogleCloud.LoadFromAiToolAsync();
+                        await _vm.Accounts.Codex.LoadFromAiToolAsync();
+                        ShowToast("已从 AI-Tool 同步最新云端账号与额度");
+                    }
+                    else
+                    {
+                        await RunAutoRefreshCycleAsync("托盘手动触发", notifyToast: true);
+                    }
+                }
+                catch (Exception ex) { AppLog.Error($"托盘刷新配额失败：{ex.Message}", ex); }
+            }),
             quickSwitchById: async accountId =>
             {
+                if (AppServices.Config?.AiToolSync?.Enabled == true)
+                {
+                    _vm.Navigate("accounts");
+                    Show();
+                    if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+                    Activate();
+                    ShowToast("已启用 AI-Tool 联动，请在「账号管理」页安全切号");
+                    return;
+                }
                 var acc = await Task.Run(() => AppServices.AccountStore.GetById(accountId));
                 if (acc is null)
                 {
@@ -258,6 +296,8 @@ public partial class MainWindow : Window
             _vm.Dashboard.RefreshProxySummary();
             _vm.Dashboard.SyncAutoRefreshPresetFromConfig();
             _vm.Accounts.SyncAutoRefreshPresetFromConfig();
+            _vm.Accounts.SyncAiToolModeFromConfig(autoLoadIfEmpty: _vm.IsAccountsPage);
+            RefreshTrayAccounts();
 
             // 仅当客户端可执行路径真正变化时才重扫进程与注册表，切主题/改刷新间隔零冗余扫描
             var pathsKey = ComputeClientPathsKey(AppServices.Config);
@@ -272,14 +312,17 @@ public partial class MainWindow : Window
     private void SetupAutoRefresh()
     {
         var cfg = AppServices.Config.AutoRefresh;
+        bool aiToolEnabled = AppServices.Config.AiToolSync?.Enabled == true;
         int intervalMin = Math.Clamp(cfg.IntervalMinutes, 1, 1440);
 
-        // 若自动刷新开关与间隔未变化（例如切换主题或修改代理模式），保持现有定时器不重置
+        // 若自动刷新开关、间隔与 AI-Tool 联动状态均未变化，保持现有定时器不重置
         if (_activeAutoRefreshEnabled == cfg.Enabled
-            && (!cfg.Enabled || _activeAutoRefreshIntervalMin == intervalMin))
+            && _activeAiToolSyncEnabled == aiToolEnabled
+            && (!cfg.Enabled || aiToolEnabled || _activeAutoRefreshIntervalMin == intervalMin))
             return;
 
         _activeAutoRefreshEnabled = cfg.Enabled;
+        _activeAiToolSyncEnabled = aiToolEnabled;
         _activeAutoRefreshIntervalMin = intervalMin;
 
         if (_autoRefreshTimer is not null)
@@ -287,6 +330,14 @@ public partial class MainWindow : Window
             _autoRefreshTimer.Stop();
             _autoRefreshTimer.Dispose();
             _autoRefreshTimer = null;
+        }
+
+        // 开启 AI-Tool 云端联动后，由 AI-Tool 统一管理账号与配额，暂停本机后台定时刷新以免本机 IP 与服务端代理池撞车
+        if (aiToolEnabled)
+        {
+            _nextAutoRefreshAt = null;
+            UpdateAutoRefreshStatus("已由 AI-Tool 托管配额（本机定时刷新已暂停）");
+            return;
         }
 
         if (!cfg.Enabled)
@@ -350,6 +401,7 @@ public partial class MainWindow : Window
     {
         var ct = _lifetimeCts.Token;
         if (ct.IsCancellationRequested || _preparedForExit) return;
+        if (AppServices.Config.AiToolSync?.Enabled == true) return;
         UpdateAutoRefreshStatus("正在后台自动刷新配额…");
         try
         {
@@ -402,6 +454,16 @@ public partial class MainWindow : Window
     private void RefreshTrayAccounts()
     {
         if (_preparedForExit || _tray is null || AppServices.AccountStore is null) return;
+        if (AppServices.Config?.AiToolSync?.Enabled == true)
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_preparedForExit) return;
+                try { _tray?.SetAiToolManagedMode(() => _vm.Navigate("accounts")); }
+                catch (Exception ex) { AppLog.Debug($"更新托盘 AI-Tool 模式失败：{ex.Message}"); }
+            });
+            return;
+        }
         _ = Task.Run(() =>
         {
             try
@@ -536,5 +598,107 @@ public partial class MainWindow : Window
         {
             try { DragMove(); } catch { /* ignore */ }
         }
+    }
+
+    // ---------- 键盘快捷键（Ctrl+K 命令面板 / Ctrl+B 折叠抽屉 / Ctrl+Shift+T 切主题 / Alt+1..8 切页） ----------
+
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && _vm.IsCommandPaletteOpen)
+        {
+            _vm.CloseCommandPalette();
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.K)
+        {
+            if (_vm.IsCommandPaletteOpen) _vm.CloseCommandPalette();
+            else _vm.OpenCommandPalette();
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.B)
+        {
+            _vm.ToggleDrawerCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.T)
+        {
+            _vm.ToggleThemeCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
+        if (Keyboard.Modifiers == ModifierKeys.Alt)
+        {
+            Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+            string? page = key switch
+            {
+                Key.D1 => "dashboard",
+                Key.D2 => "accounts",
+                Key.D3 => "proxy",
+                Key.D4 => "connections",
+                Key.D5 => "enhancement",
+                Key.D6 => "pricing",
+                Key.D7 => "logs",
+                Key.D8 => "settings",
+                _ => null,
+            };
+            if (page is not null)
+            {
+                _vm.Navigate(page);
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void OnCommandPaletteBackdropClick(object sender, MouseButtonEventArgs e)
+    {
+        _vm.CloseCommandPalette();
+    }
+
+    private void OnCommandPaletteCardClick(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+    }
+
+    private void OnCommandPaletteInputKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Down)
+        {
+            if (CommandPaletteList.Items.Count > 0)
+                CommandPaletteList.SelectedIndex = Math.Min(CommandPaletteList.Items.Count - 1, CommandPaletteList.SelectedIndex + 1);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Up)
+        {
+            if (CommandPaletteList.Items.Count > 0)
+                CommandPaletteList.SelectedIndex = Math.Max(0, CommandPaletteList.SelectedIndex - 1);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Enter)
+        {
+            if (CommandPaletteList.SelectedItem is CommandPaletteItemVm selected)
+                _vm.ExecutePaletteCommand(selected);
+            else if (CommandPaletteList.Items.Count > 0 && CommandPaletteList.Items[0] is CommandPaletteItemVm first)
+                _vm.ExecutePaletteCommand(first);
+            e.Handled = true;
+        }
+    }
+
+    private void OnCommandPaletteItemActivate(object sender, MouseButtonEventArgs e)
+    {
+        if (CommandPaletteList.SelectedItem is CommandPaletteItemVm item)
+            _vm.ExecutePaletteCommand(item);
+    }
+
+    private void OnCommandPaletteRowClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is CommandPaletteItemVm item)
+            _vm.ExecutePaletteCommand(item);
     }
 }

@@ -19,8 +19,12 @@ internal static class RequestEvents
             var created = new List<double>();
             foreach (double index in generation.StepIndices)
             {
-                if (database is not null && database.Times.TryGetValue(index, out var timing) && timing.CreatedMs is { } createdMs && double.IsFinite(createdMs))
-                    created.Add(createdMs);
+                if (database is not null && database.Times.TryGetValue(index, out var timing))
+                {
+                    double? candidate = timing.CreatedMs ?? timing.StartedMs ?? timing.ViewableMs ?? timing.FinishedMs ?? timing.CompletedMs;
+                    if (candidate is { } tsMs && double.IsFinite(tsMs))
+                        created.Add(tsMs);
+                }
             }
             double? timestampMs = created.Count > 0 ? created.Min() : null;
             string role = generation.Role.Length > 0 ? generation.Role

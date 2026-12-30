@@ -308,6 +308,7 @@ public static class ClientLauncherService
             int? hijackPort = ResolveActiveHijackRelayPort(injectRelayProxy);
             bool withDebugPort = !string.IsNullOrEmpty(extraArguments);
 
+            bool launchedAsMsix = false;
             if (isCli)
             {
                 var workDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -345,12 +346,16 @@ public static class ClientLauncherService
                     finalArgs = string.IsNullOrWhiteSpace(finalArgs) ? proxyFlag : $"{finalArgs} {proxyFlag}";
                 }
 
-                StartDesktopWithEnvFallback(exePath, finalArgs, hijackPort);
+                launchedAsMsix = StartDesktopWithEnvFallback(exePath, finalArgs, hijackPort);
             }
 
-            string tag = hijackPort is int p && p > 0 ? $"（已强接管至监控桥 127.0.0.1:{p}）" : "";
+            string tag = launchedAsMsix
+                ? (AppServices.Proxy?.State == ProxyState.Started ? "（MSIX 应用，已由内核进程代理透明接管）" : "（MSIX 应用）")
+                : (hijackPort is int p && p > 0 ? $"（已强接管至监控桥 127.0.0.1:{p}）" : "");
             AppLog.Info($"[快速启动] 已启动 {displayName}：{exePath}{(withDebugPort ? "（带调试端口）" : "")}{tag}");
-            toast?.Invoke(hijackPort is > 0 ? $"已打开 {displayName}（已强接管代理出口）" : $"已打开 {displayName}");
+            toast?.Invoke(launchedAsMsix
+                ? (AppServices.Proxy?.State == ProxyState.Started ? $"已打开 {displayName}（内核进程代理已透明接管）" : $"已打开 {displayName}")
+                : (hijackPort is > 0 ? $"已打开 {displayName}（已强接管代理出口）" : $"已打开 {displayName}"));
             return true;
         }
         catch (Exception ex)
@@ -361,11 +366,11 @@ public static class ClientLauncherService
         }
     }
 
-    private static void StartDesktopWithEnvFallback(string exePath, string arguments, int? hijackPort)
+    private static bool StartDesktopWithEnvFallback(string exePath, string arguments, int? hijackPort)
     {
         // Microsoft Store / MSIX 打包应用（如 OpenAI.Codex MSIX）：
         // 直接执行 WindowsApps\...\*.exe 会因缺少包身份被系统沙箱拦截，优先通过 shell:AppsFolder\{AUMID} 标准通道启动，
-        // 网络流量由 netfilter2 内核驱动按 WindowsApps\包目录 透明规则自动全量接管。
+        // 网络流量由 netfilter2 内核驱动按 WindowsApps\包目录与 %LOCALAPPDATA%\OpenAI\Codex 透明规则自动全量接管。
         var aumid = ClientDiscoveryService.TryResolveMsixAppUserModelId(exePath);
         if (!string.IsNullOrWhiteSpace(aumid))
         {
@@ -376,7 +381,7 @@ public static class ClientLauncherService
                 Arguments = $"shell:AppsFolder\\{aumid}",
                 UseShellExecute = true,
             });
-            return;
+            return true;
         }
 
         var workDir = Path.GetDirectoryName(exePath) ?? "";
@@ -403,7 +408,7 @@ public static class ClientLauncherService
                 psi.Environment["NO_PROXY"] = "localhost,127.0.0.1,::1";
                 psi.Environment["no_proxy"] = "localhost,127.0.0.1,::1";
                 Process.Start(psi);
-                return;
+                return false;
             }
             catch (Win32Exception ex)
             {
@@ -419,5 +424,6 @@ public static class ClientLauncherService
             WorkingDirectory = workDir,
             UseShellExecute = true,
         });
+        return false;
     }
 }

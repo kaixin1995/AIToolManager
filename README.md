@@ -13,7 +13,7 @@
 - **本地多账号监控与全端切号（完全独立可用）**：Google Antigravity 5H & 周配额实时监控、新老模型套餐代际识别、一账号一独立设备指纹与一键全端切号；
 - **内核级指定进程透明代理（完全独立可用）**：基于 `netfilter2` 驱动按进程精准分流（支持 Antigravity / Codex / 自定义多品牌快速启动），原生兼容 SOCKS5 / HTTP 上游与免 UDP 的 TCP/DoH DNS 中转；
 - **精简自主维护的 Antigravity 增强与本地用量统计（完全独立可用）**：全量中文汉化、400ms 高频多会话独立 `tok/s`、输入框内联 Gemini 5H & 周限额条、360° 仅外边框工作流光、左侧运行中任务高亮，以及默认 30 天可配置留存的运行日志、分账号流量与费用看板；
-- **AI-Tool 安全云端联动（可选增强，默认关闭）**：若你自建了 AI-Tool 服务端，可按需开启 HTTPS + HMAC-SHA256 + Nonce 防重放安全联动，扩展 **Antigravity (AI-Tool)**（独立设备指纹防关联 + 老号原指纹保护 + 桌面独占自动停用代理池防双 IP 撞车 + 用量回传）与 **Codex (AI-Tool)**（纯官方 `~/.codex/auth.json` 直连切号 + 本地轮换回推防互踩 + 会话日志幂等回传）。**未部署或未开启 AI-Tool 时，所有本地功能 100% 独立正常运行，无任何限制。**
+- **AI-Tool 安全云端联动（可选增强，默认关闭）**：若你自建了 AI-Tool 服务端，可按需开启 HTTPS + HMAC-SHA256 + Nonce 防重放安全联动，扩展 **Antigravity (AI-Tool)**（由 AI-Tool 统一下发独立设备指纹防关联 + 桌面独占自动停用代理池防双 IP 撞车 + 用量回传）与 **Codex (AI-Tool)**（纯官方 `~/.codex/auth.json` 直连切号 + 本地轮换回推防互踩 + 会话日志幂等回传）。**未部署或未开启 AI-Tool 时，所有本地功能 100% 独立正常运行，无任何限制。**
 
 > 📦 **一键下载**：前往 [GitHub Releases](https://github.com/kaixin1995/AIToolManager/releases) 获取最新 Windows x64 独立安装包。
 > 🔗 **源码仓库**：`https://github.com/kaixin1995/AIToolManager.git`
@@ -191,7 +191,7 @@ Google 最新政策已将所有 Gemini 4 与 Gemini 3.8 模型合并至统一的
 
 - **安全传输与防重放**：公网地址强制校验 HTTPS，每次请求均执行 `Bearer 哈希 + HMAC-SHA256 全请求体签名 + ±5 分钟时间窗 + 一次性 Nonce` 校验。
 - **Antigravity (AI-Tool) 云端切号与防封号隔离**：
-  - **一账号一固定独立指纹**：每个云端 Google 账号绑定全局唯一 4 元组设备指纹（`machineId` / `macMachineId` / `devDeviceId` / `sqmId`），绝不跨号共用；支持一键同步保留本机老号原指纹，避免老号换指纹触发风控；
+  - **一账号一固定独立指纹**：每个云端 Google 账号由 AI-Tool 服务端统一管理并下发全局唯一 4 元组设备指纹（`machineId` / `macMachineId` / `devDeviceId` / `sqmId`），绝不跨号共用也不反向覆盖服务端指纹；开启 AI-Tool 联动后自动与本地独立模式二选一互斥并暂停本机定时刷新，避免双 IP 冲突；
   - **桌面独占防双开撞车**：默认开启「桌面独占」，切号时原子停用 AI-Tool 代理池调度并锁定手动停用状态，杜绝服务端 IP 与本机桌面 IP 同号并发；
   - **本机用量自动回传**：切号后本机产生的 Antigravity 对话记录增量、幂等回传 AI-Tool 统计看板。
 - **Codex (AI-Tool) 纯官方直连切号**：
@@ -329,7 +329,7 @@ AIToolManager/
 │   ├── Core.Common/          # 公共基础层（多端客户端自动发现、配置原子读写、老目录平滑迁移、Protobuf 编解码、按天数滚动清理的结构化日志）
 │   ├── Core.Enhancement/     # Antigravity 增强层（自研精简界面脚本与热覆盖、调试端口注入宿主、本地会话统计引擎、API 单价与额度容量估算）
 │   ├── assets/bin/           # Netch v1.9.7 原生二进制放置目录（Redirector.bin / nfapi.dll / nfdriver.sys，不入库）
-│   └── tests/                # xUnit 自动化单元测试套件（共 331 个用例；覆盖账号、代理、AI-Tool 联动、平滑迁移、增强、6 档 DPI 全子页排版与无重启替身演练）
+│   └── tests/                # xUnit 自动化单元测试套件（共 332 个用例；覆盖账号、代理、AI-Tool 联动、平滑迁移、增强、6 档 DPI 全子页排版与无重启替身演练）
 └── README.md
 ```
 

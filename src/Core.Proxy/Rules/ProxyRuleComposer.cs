@@ -40,8 +40,9 @@ public static class ProxyRuleComposer
     public const string CliFallbackPattern = @"(^|\\)([Aa][Gg][Yy]|[Aa]ntigravity[-_]?[Cc][Ll][Ii])(\.[Ee][Xx][Ee])?$";
 
     public const string CodexDesktopFallbackMsixPattern = @"\\[Ww]indows[Aa]pps\\[Oo]pen[Aa][Ii]\.[Cc]odex[^\\]*\\";
-    public const string CodexDesktopFallbackDirPattern = @"\\([Oo]pen[Aa][Ii][\s._-]*[Cc]odex|[Cc]odex[\s._-]*[Dd]esktop)\\";
-    public const string CodexCliFallbackPathPattern = @"(\\.local\\bin|\\.cargo\\bin|\\.codex\\bin|@openai\\codex\\vendor\\[^\\]+(\\[^\\]+)?|\\scoop\\(shims|apps\\codex[^\\]*))\\[Cc]odex(-[^\\]+)?(\.[Ee][Xx][Ee])?$";
+    // 覆盖 OpenAI Codex 桌面端所有安装/运行期目录：含 %LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe（真正发起 WebSocket/Responses 的 Rust 后台引擎）、runtimes 与 .cache\codex-runtimes
+    public const string CodexDesktopFallbackDirPattern = @"\\([Oo]pen[Aa][Ii](\\|[\s._-]*)[Cc]odex|[Cc]odex[\s._-]*[Dd]esktop|\.cache\\[Cc]odex-runtimes)\\";
+    public const string CodexCliFallbackPathPattern = @"(\\.local\\bin|\\.cargo\\bin|\\.codex\\bin|\\[Oo]pen[Aa][Ii]\\[Cc]odex\\bin\\[^\\]+|@openai\\codex\\vendor\\[^\\]+(\\[^\\]+)?|\\scoop\\(shims|apps\\codex[^\\]*))\\[Cc]odex(-[^\\]+)?(\.[Ee][Xx][Ee])?$";
     public const string CodexCliFallbackExePattern = @"(^|\\)[Cc]odex-[^\\]+(\.[Ee][Xx][Ee])?$";
 
     public static ComposedProxyRules Compose(

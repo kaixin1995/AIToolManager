@@ -79,17 +79,17 @@ public partial class AccountRowVm : ObservableObject
     public string Tier => _caps.EffectiveTier;
     public string TierColor => Tier switch
     {
-        "ULTRA" => "#a78bfa",
-        "PRO" => "#38bdf8",
-        "ENTERPRISE" => "#f59e0b",
-        _ => "#94a3b8",
+        "ULTRA" => "#8B5CF6",
+        "PRO" => "#2563EB",
+        "ENTERPRISE" => "#D97706",
+        _ => "#71717A",
     };
     public string TierBgColor => Tier switch
     {
-        "ULTRA" => "#24a78bfa",
-        "PRO" => "#2438bdf8",
-        "ENTERPRISE" => "#24f59e0b",
-        _ => "#2094a3b8",
+        "ULTRA" => "#1F8B5CF6",
+        "PRO" => "#1F2563EB",
+        "ENTERPRISE" => "#1FF59E0B",
+        _ => "#1C71717A",
     };
 
     // 新老模型套餐代际标识（✦ 新模型：已解锁 Gemini 4 / Claude 5.5 vs 旧模型：仅 Gemini 3.8 / Claude 4.6）
@@ -388,9 +388,10 @@ public partial class AccountRowVm : ObservableObject
     }
 }
 
-public partial class AccountsViewModel : ObservableObject
+public partial class AccountsViewModel : ObservableObject, IDisposable
 {
     private int _refreshingAll;
+    private int _disposed;
 
     [ObservableProperty]
     private ObservableCollection<AccountRowVm> _accounts = new();
@@ -417,6 +418,10 @@ public partial class AccountsViewModel : ObservableObject
     private AccountRowVm? _selectedAccount;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsLocalStandaloneMode))]
+    private bool _isAiToolSyncEnabled;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAntigravityTab))]
     [NotifyPropertyChangedFor(nameof(IsGoogleAiToolTab))]
     [NotifyPropertyChangedFor(nameof(IsCodexTab))]
@@ -425,6 +430,7 @@ public partial class AccountsViewModel : ObservableObject
     public GoogleAiToolAccountsViewModel GoogleCloud { get; } = new();
     public CodexAccountsViewModel Codex { get; } = new();
 
+    public bool IsLocalStandaloneMode => !IsAiToolSyncEnabled;
     public bool IsAntigravityTab => string.Equals(ActiveProviderTab, "antigravity", StringComparison.OrdinalIgnoreCase);
     public bool IsGoogleAiToolTab => string.Equals(ActiveProviderTab, "google-aitool", StringComparison.OrdinalIgnoreCase);
     public bool IsCodexTab => string.Equals(ActiveProviderTab, "codex", StringComparison.OrdinalIgnoreCase);
@@ -438,27 +444,72 @@ public partial class AccountsViewModel : ObservableObject
             await RefreshAsync();
             AccountSwitched?.Invoke();
         };
+        SyncAiToolModeFromConfig(autoLoadIfEmpty: false);
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        GoogleCloud.Dispose();
+        Codex.Dispose();
+    }
+
+    /// <summary>
+    /// 按当前 AI-Tool 联动开关同步账号页模式（本地模式与 AI-Tool 云端模式二选一互斥）：
+    /// 开启 AI-Tool 时隐藏本地账号页签并默认进入 Antigravity (AI-Tool)；关闭时回到纯本地独立模式。
+    /// </summary>
+    public void SyncAiToolModeFromConfig(bool autoLoadIfEmpty = true)
+    {
+        bool enabled = AppServices.Config?.AiToolSync?.Enabled == true;
+        IsAiToolSyncEnabled = enabled;
+
+        if (enabled)
+        {
+            if (IsAntigravityTab)
+                ActiveProviderTab = "google-aitool";
+            GoogleCloud.RefreshLocalStatus();
+            Codex.RefreshLocalStatus();
+            if (autoLoadIfEmpty)
+            {
+                if (IsGoogleAiToolTab && GoogleCloud.TotalCount == 0 && !GoogleCloud.IsLoading)
+                    _ = GoogleCloud.LoadFromAiToolAsync();
+                else if (IsCodexTab && Codex.TotalCount == 0 && !Codex.IsLoading)
+                    _ = Codex.LoadFromAiToolAsync();
+            }
+        }
+        else
+        {
+            if (!IsAntigravityTab)
+                ActiveProviderTab = "antigravity";
+        }
     }
 
     [RelayCommand]
     private async Task SwitchProviderTabAsync(string tab)
     {
-        ActiveProviderTab = tab?.ToLowerInvariant() switch
+        bool enabled = AppServices.Config?.AiToolSync?.Enabled == true;
+        IsAiToolSyncEnabled = enabled;
+
+        if (!enabled)
         {
-            "codex" => "codex",
-            "google-aitool" => "google-aitool",
-            _ => "antigravity",
-        };
+            ActiveProviderTab = "antigravity";
+            return;
+        }
+
+        ActiveProviderTab = string.Equals(tab, "codex", StringComparison.OrdinalIgnoreCase)
+            ? "codex"
+            : "google-aitool";
+
         if (IsCodexTab)
         {
             Codex.RefreshLocalStatus();
-            if (Codex.TotalCount == 0 && AppServices.Config?.AiToolSync?.Enabled == true)
+            if (Codex.TotalCount == 0)
                 await Codex.LoadFromAiToolAsync();
         }
         else if (IsGoogleAiToolTab)
         {
             GoogleCloud.RefreshLocalStatus();
-            if (GoogleCloud.TotalCount == 0 && AppServices.Config?.AiToolSync?.Enabled == true)
+            if (GoogleCloud.TotalCount == 0)
                 await GoogleCloud.LoadFromAiToolAsync();
         }
     }
@@ -569,6 +620,7 @@ public partial class AccountsViewModel : ObservableObject
     [RelayCommand]
     public async Task RefreshAsync()
     {
+        SyncAiToolModeFromConfig(autoLoadIfEmpty: true);
         if (AppServices.AccountStore is null) return;
         try
         {

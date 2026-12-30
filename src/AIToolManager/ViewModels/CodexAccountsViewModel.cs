@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Core.Accounts.AiToolSync;
@@ -135,8 +136,11 @@ public sealed class CodexAccountRowVm : ObservableObject
 }
 
 /// <summary>账号管理页内嵌的「Codex (AI-Tool)」Tab 控制器：安全拉取账号、官方切号、配置自检与日志回传。</summary>
-public partial class CodexAccountsViewModel : ObservableObject
+public partial class CodexAccountsViewModel : ObservableObject, IDisposable
 {
+    private readonly Action<CodexSyncWorkerStatus>? _workerStatusHandler;
+    private int _disposed;
+
     [ObservableProperty] private ObservableCollection<CodexAccountRowVm> _accounts = new();
     [ObservableProperty] private string _searchText = "";
     [ObservableProperty] private bool _isLoading;
@@ -148,6 +152,37 @@ public partial class CodexAccountsViewModel : ObservableObject
     [ObservableProperty] private string _currentActiveLabel = "当前未登录 Codex 账号";
 
     public event Action<string>? Toast;
+
+    public CodexAccountsViewModel()
+    {
+        if (AppServices.CodexSyncWorker is not null)
+        {
+            _workerStatusHandler = st =>
+            {
+                if (Volatile.Read(ref _disposed) != 0) return;
+                var dispatcher = Application.Current?.Dispatcher;
+                if (dispatcher is not null && !dispatcher.HasShutdownStarted)
+                    _ = dispatcher.BeginInvoke(() => ApplyWorkerStatus(st));
+                else
+                    ApplyWorkerStatus(st);
+            };
+            AppServices.CodexSyncWorker.StatusChanged += _workerStatusHandler;
+        }
+        RefreshLocalStatus();
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        if (_workerStatusHandler is not null && AppServices.CodexSyncWorker is not null)
+            AppServices.CodexSyncWorker.StatusChanged -= _workerStatusHandler;
+    }
+
+    private void ApplyWorkerStatus(CodexSyncWorkerStatus st)
+    {
+        UsageSyncSummaryText = $"日志回传：待传 {st.PendingUsageCount} 条 · 累计 {st.TotalUploadedCount} 条"
+            + (st.LastUsageSyncAt is { } at ? $" · {at.ToLocalTime():HH:mm:ss}" : "");
+    }
 
     private List<CodexAccountRowVm> _filtered = new();
     public List<CodexAccountRowVm> FilteredAccounts => _filtered;
@@ -189,10 +224,7 @@ public partial class CodexAccountsViewModel : ObservableObject
 
         var st = AppServices.CodexSyncWorker?.GetStatus();
         if (st is not null)
-        {
-            UsageSyncSummaryText = $"日志回传：待传 {st.PendingUsageCount} 条 · 累计 {st.TotalUploadedCount} 条"
-                + (st.LastUsageSyncAt is { } at ? $" · {at.ToLocalTime():HH:mm:ss}" : "");
-        }
+            ApplyWorkerStatus(st);
     }
 
     [RelayCommand]

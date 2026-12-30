@@ -13,9 +13,10 @@
         TextOptions.TextFormattingMode="Display"
         TextOptions.TextRenderingMode="ClearType"
         UseLayoutRounding="True"
-        SnapsToDevicePixels="True">
+        SnapsToDevicePixels="True"
+        PreviewKeyDown="OnWindowPreviewKeyDown">
     <WindowChrome.WindowChrome>
-        <WindowChrome CaptionHeight="42"
+        <WindowChrome CaptionHeight="36"
                       ResizeBorderThickness="6"
                       GlassFrameThickness="1"
                       UseAeroCaptionButtons="False"/>
@@ -24,400 +25,739 @@
     <Window.Resources>
         <views:BoolToVisibilityConverter x:Key="BoolToVis"/>
         <views:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
+        <views:StringEqualsConverter x:Key="StrEq"/>
     </Window.Resources>
 
-    <!-- 外框：最大化时避免被屏幕裁切 -->
-    <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Background="{DynamicResource Brush.Base}">
+    <!-- 外框：1px 极细窗口描边（最大化时补 7px 边衬，防止 WindowChrome 边缘超出屏幕被裁切） -->
+    <Border Background="{DynamicResource Brush.Base}">
+        <Border.Style>
+            <Style TargetType="Border">
+                <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+                <Setter Property="BorderThickness" Value="1"/>
+                <Setter Property="Margin" Value="0"/>
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding WindowState, RelativeSource={RelativeSource AncestorType=Window}}" Value="Maximized">
+                        <Setter Property="BorderThickness" Value="0"/>
+                        <Setter Property="Margin" Value="7"/>
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
+        </Border.Style>
         <Grid>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="228"/>
-                <ColumnDefinition Width="*"/>
-            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="36"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
 
-            <!-- ========== 左侧边栏 ========== -->
-            <Border Grid.Column="0" Background="{DynamicResource Brush.Sidebar}"
-                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0">
-                <DockPanel>
-                    <!-- 品牌区（支持拖动窗口） -->
-                    <Border DockPanel.Dock="Top" Height="56" Padding="16,8,12,4"
-                            Background="Transparent"
-                            MouseLeftButtonDown="OnTitleBarMouseLeftButtonDown">
-                        <Grid VerticalAlignment="Center">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <Border Grid.Column="0" Width="32" Height="32" CornerRadius="9"
-                                    Background="{DynamicResource Brush.Base3}"
-                                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
-                                    Padding="3" VerticalAlignment="Center">
-                                <Image Source="pack://application:,,,/AIToolManager;component/app.ico"
-                                       RenderOptions.BitmapScalingMode="HighQuality"
-                                       Stretch="Uniform"/>
-                            </Border>
-                            <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="AIToolManager" FontSize="14.5" FontWeight="Bold"
-                                           Foreground="{DynamicResource Brush.Content}"/>
-                                <TextBlock Text="AI WORKSPACE" FontSize="9.5" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Brush.ContentMuted}" Margin="0,1,0,0"/>
+            <!-- ==================== 1. 顶部融合标题栏（高 36px） ==================== -->
+            <Border x:Name="TitleBarBorder" Grid.Row="0"
+                    Background="{DynamicResource Brush.TitleBar}"
+                    BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
+                    MouseLeftButtonDown="OnTitleBarMouseLeftButtonDown">
+                <Grid Margin="10,0,4,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- 左：20px 圆角渐变品牌小方标 + 名称 + 等宽版本小胶囊 + 当前页面包屑 -->
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Width="20" Height="20" CornerRadius="5" Background="{DynamicResource Brush.BrandLogoGradient}"
+                                Padding="2.5" VerticalAlignment="Center">
+                            <Image Source="pack://application:,,,/AIToolManager;component/app.ico"
+                                   RenderOptions.BitmapScalingMode="HighQuality" Stretch="Uniform"/>
+                        </Border>
+                        <TextBlock Text="AIToolManager" FontSize="12.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                        <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
+                                BorderThickness="1" CornerRadius="999" Padding="6,1" Margin="7,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding AppVersionShort}" FontFamily="{StaticResource Font.Mono}"
+                                       FontSize="10" Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
+                        </Border>
+                        <Border Width="1" Height="14" Background="{DynamicResource Brush.Border}" Margin="10,0,10,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="工作台" FontSize="11.5" Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
+                        <TextBlock Text="/" FontFamily="{StaticResource Font.Mono}" FontSize="11" Foreground="{DynamicResource Brush.ContentMuted}"
+                                   Opacity="0.55" Margin="6,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding CurrentPageTitle}" FontSize="11.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- 中：纯净标题栏拖拽留白区（所有页面导航统一收口在左侧边栏，杜绝顶部与左侧重复） -->
+                    <Grid Grid.Column="1"/>
+
+                    <!-- 右：Ctrl+K 快捷命令 + 布局抽屉切换 + 深浅主题 + 窗口控制（1px 竖线分区） -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                        <Button Style="{DynamicResource BtnGhost}" Padding="7,2.5" MinHeight="24" Margin="0,0,4,0"
+                                WindowChrome.IsHitTestVisibleInChrome="True"
+                                Command="{Binding OpenCommandPaletteCommand}"
+                                ToolTip="打开快捷命令面板 (Ctrl+K)">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path Width="12" Height="12" Stretch="Uniform" Margin="0,0,5,0"
+                                      Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.6"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M11,19 A8,8 0 1,0 11,3 A8,8 0 1,0 11,19 M21,21 L16.65,16.65"/>
+                                <TextBlock Text="搜索" FontSize="11" Foreground="{DynamicResource Brush.ContentMuted}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
+                                        BorderThickness="1" CornerRadius="4" Padding="4,0.5" VerticalAlignment="Center">
+                                    <TextBlock Text="Ctrl+K" FontFamily="{StaticResource Font.Mono}" FontSize="9.5"
+                                               Foreground="{DynamicResource Brush.ContentSub}"/>
+                                </Border>
                             </StackPanel>
-                        </Grid>
-                    </Border>
+                        </Button>
 
-                    <!-- 底部工具区 -->
-                    <StackPanel DockPanel.Dock="Bottom" Margin="14,0,14,8">
-                        <!-- 常驻当前激活账号胶囊（任意页面一眼确认当前登录账号） -->
-                        <Border CornerRadius="9" Padding="10,5" Margin="0,0,0,5"
-                                ToolTip="{Binding ActiveAccountTooltip}" Cursor="Hand">
-                            <Border.InputBindings>
-                                <MouseBinding MouseAction="LeftClick" Command="{Binding NavigateCommand}" CommandParameter="accounts"/>
-                            </Border.InputBindings>
-                            <Border.Style>
-                                <Style TargetType="Border">
-                                    <Setter Property="Background" Value="{DynamicResource Brush.Base3}"/>
-                                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
-                                    <Setter Property="BorderThickness" Value="1"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding HasActiveAccount}" Value="True">
-                                            <Setter Property="BorderBrush" Value="{DynamicResource Brush.Success}"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Border.Style>
-                            <StackPanel>
-                                <Grid Margin="0,0,0,4">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Ellipse Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center">
+                        <Border Width="1" Height="14" Background="{DynamicResource Brush.Border}" Margin="4,0,6,0" VerticalAlignment="Center"/>
+
+                        <!-- 布局切换：展开完整侧栏 / 折叠为 44px 极简图标轨 -->
+                        <Button Style="{DynamicResource TitleBarIconBtn}" Command="{Binding ToggleDrawerCommand}"
+                                ToolTip="折叠 / 展开左侧导航栏 (Ctrl+B)" Margin="0,0,2,0">
+                            <Path Width="14" Height="14" Stretch="Uniform"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                  Data="M3,5 A2,2 0 0,1 5,3 H19 A2,2 0 0,1 21,5 V19 A2,2 0 0,1 19,21 H5 A2,2 0 0,1 3,19 Z M9,3 V21"/>
+                        </Button>
+
+                        <!-- 深浅主题切换 -->
+                        <Button Style="{DynamicResource TitleBarIconBtn}" Command="{Binding ToggleThemeCommand}"
+                                ToolTip="{Binding ThemeToggleLabel}" Margin="0,0,2,0">
+                            <Grid>
+                                <!-- 深色态显示太阳图标（点击切浅色） -->
+                                <Path Visibility="{Binding IsDarkTheme, Converter={StaticResource BoolToVis}}"
+                                      Width="14" Height="14" Stretch="Uniform"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M12,16 A4,4 0 1,0 12,8 A4,4 0 1,0 12,16 M12,2 V4 M12,20 V22 M4.93,4.93 L6.34,6.34 M17.66,17.66 L19.07,19.07 M2,12 H4 M20,12 H22 M6.34,17.66 L4.93,19.07 M19.07,4.93 L17.66,6.34"/>
+                                <!-- 浅色态显示月亮图标（点击切深色） -->
+                                <Path Visibility="{Binding IsDarkTheme, Converter={StaticResource BoolToVis}, ConverterParameter=Invert}"
+                                      Width="13.5" Height="13.5" Stretch="Uniform"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="1.6" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M12,3 A9,9 0 1,0 21,12 A7,7 0 0,1 12,3 Z"/>
+                            </Grid>
+                        </Button>
+
+                        <Border Width="1" Height="14" Background="{DynamicResource Brush.Border}" Margin="5,0,5,0" VerticalAlignment="Center"/>
+
+                        <!-- 窗口控制组 -->
+                        <Button Style="{DynamicResource WindowChromeBtn}" ToolTip="最小化" Click="OnMinimizeClick">
+                            <Path Data="M0,5 L9,5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3"/>
+                        </Button>
+                        <Button Style="{DynamicResource WindowChromeBtn}" ToolTip="最大化 / 还原" Click="OnMaximizeClick">
+                            <Path Data="M0.5,0.5 H8.5 V8.5 H0.5 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3"/>
+                        </Button>
+                        <Button Style="{DynamicResource WindowCloseBtn}" ToolTip="最小化到系统托盘" Click="OnCloseClick">
+                            <Path Data="M1,1 L8,8 M8,1 L1,8" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.35"/>
+                        </Button>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ==================== 2. 主体两栏：单一可折叠左侧导航（展开 228px 完整侧栏 / 折叠 44px 极简图标轨，零重复） + 主画布 ==================== -->
+            <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- 2A. 折叠态：44px 极简窄图标轨（仅在侧栏折叠时显示，与展开侧栏严格互斥，零重复） -->
+                <Border x:Name="IconRailBorder" Grid.Column="0" Width="44"
+                        Background="{DynamicResource Brush.Rail}"
+                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0"
+                        Visibility="{Binding IsDrawerExpanded, Converter={StaticResource BoolToVis}, ConverterParameter=Invert}">
+                    <DockPanel Margin="0,6">
+                        <!-- 底部图标：代理状态快捷入口 + 设置 -->
+                        <StackPanel DockPanel.Dock="Bottom" HorizontalAlignment="Center">
+                            <Border Height="1" Width="22" Background="{DynamicResource Brush.Border}" Margin="0,4,0,6"/>
+                            <RadioButton Style="{DynamicResource IconRailButton}" GroupName="railNav"
+                                         IsChecked="{Binding IsLogsPage, Mode=OneWay}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="logs"
+                                         ToolTip="运行日志">
+                                <Path Width="15" Height="15" Stretch="Uniform"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.65" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M4,6 H20 M4,12 H20 M4,18 H14"/>
+                            </RadioButton>
+                            <RadioButton Style="{DynamicResource IconRailButton}" GroupName="railNav"
+                                         IsChecked="{Binding IsSettingsPage, Mode=OneWay}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="settings"
+                                         ToolTip="系统设置">
+                                <Path Width="15" Height="15" Stretch="Uniform"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.65" StrokeLineJoin="Round"
+                                      Data="M12,15 A3,3 0 1,0 12,9 A3,3 0 1,0 12,15 M19.4,15 A1.65,1.65 0 0,0 19.73,16.82 L19.79,16.88 A2,2 0 1,1 16.96,19.71 L16.9,19.65 A1.65,1.65 0 0,0 15.08,19.32 A1.65,1.65 0 0,0 14.08,20.83 V21 A2,2 0 1,1 10.08,21 V20.91 A1.65,1.65 0 0,0 9,19.4 A1.65,1.65 0 0,0 7.18,19.73 L7.12,19.79 A2,2 0 1,1 4.29,16.96 L4.35,16.9 A1.65,1.65 0 0,0 4.68,15.08 A1.65,1.65 0 0,0 3.17,14.08 H3 A2,2 0 1,1 3,10.08 H3.09 A1.65,1.65 0 0,0 4.6,9 A1.65,1.65 0 0,0 4.27,7.18 L4.21,7.12 A2,2 0 1,1 7.04,4.29 L7.1,4.35 A1.65,1.65 0 0,0 8.92,4.68 H9 A1.65,1.65 0 0,0 10,3.17 V3 A2,2 0 1,1 14,3 V3.09 A1.65,1.65 0 0,0 15,4.6 A1.65,1.65 0 0,0 16.82,4.27 L16.88,4.21 A2,2 0 1,1 19.71,7.04 L19.65,7.1 A1.65,1.65 0 0,0 19.32,8.92 V9 A1.65,1.65 0 0,0 20.83,10 H21 A2,2 0 1,1 21,14 H20.91 A1.65,1.65 0 0,0 19.4,15 Z"/>
+                            </RadioButton>
+                        </StackPanel>
+
+                        <!-- 顶部核心工作区图标按钮 -->
+                        <StackPanel HorizontalAlignment="Center">
+                            <RadioButton Style="{DynamicResource IconRailButton}" GroupName="railNav"
+                                         IsChecked="{Binding IsDashboardPage, Mode=OneWay}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="dashboard"
+                                         ToolTip="仪表盘">
+                                <Path Width="15" Height="15" Stretch="Uniform"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.65" StrokeLineJoin="Round"
+                                      Data="M3,3 H10 V10 H3 Z M14,3 H21 V10 H14 Z M3,14 H10 V21 H3 Z M14,14 H21 V21 H14 Z"/>
+                            </RadioButton>
+
+                            <Grid ToolTip="账号管理">
+                                <RadioButton Style="{DynamicResource IconRailButton}" GroupName="railNav"
+                                             IsChecked="{Binding IsAccountsPage, Mode=OneWay}"
+                                             Command="{Binding NavigateCommand}" CommandParameter="accounts">
+                                    <Path Width="15" Height="15" Stretch="Uniform"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                          StrokeThickness="1.65" StrokeLineJoin="Round"
+                                          Data="M16,21 V19 A4,4 0 0,0 12,15 H6 A4,4 0 0,0 2,19 V21 M9,11 A4,4 0 1,0 9,3 A4,4 0 1,0 9,11 M22,21 V19 A4,4 0 0,0 19,15.1 M16,3.1 A4,4 0 0,1 16,10.9"/>
+                                </RadioButton>
+                                <Border Background="{DynamicResource Brush.PrimarySolid}" CornerRadius="999"
+                                        Padding="3.5,0" MinWidth="13" Height="13"
+                                        HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,1,0"
+                                        IsHitTestVisible="False">
+                                    <TextBlock Text="{Binding AccountCount}" FontFamily="{StaticResource Font.Mono}"
+                                               FontSize="8.5" FontWeight="Bold" Foreground="#FFFFFF"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Border>
+                            </Grid>
+
+                            <Grid ToolTip="{Binding ProxyHealthTooltip}">
+                                <RadioButton Style="{DynamicResource IconRailButton}" GroupName="railNav"
+                                             IsChecked="{Binding IsProxyPage, Mode=OneWay}"
+                                             Command="{Binding NavigateCommand}" CommandParameter="proxy">
+                                    <Path Width="15" Height="15" Stretch="Uniform"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                          StrokeThickness="1.65" StrokeLineJoin="Round"
+                                          Data="M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 M2,12 H22 M12,2 A15,15 0 0,1 16,12 A15,15 0 0,1 12,22 A15,15 0 0,1 8,12 A15,15 0 0,1 12,2"/>
+                                </RadioButton>
+                                <Ellipse Width="6.5" Height="6.5" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,3,0"
+                                         Fill="{DynamicResource Brush.Success}" IsHitTestVisible="False"
+                                         Visibility="{Binding IsProxyRunning, Converter={StaticResource BoolToVis}}"/>
+                                <Ellipse Width="6.5" Height="6.5" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,3,0"
+                                         Fill="{DynamicResource Brush.Warning}" IsHitTestVisible="False"
+                                         Visibility="{Binding IsProxyReconnecting, Converter={StaticResource BoolToVis}}"/>
+                            </Grid>
+
+                            <RadioButton Style="{DynamicResource IconRailButton}" GroupName="railNav"
+                                         IsChecked="{Binding IsConnectionsPage, Mode=OneWay}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="connections"
+                                         ToolTip="连接监控">
+                                <Path Width="15" Height="15" Stretch="Uniform"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.65" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M22,12 H18 L15,21 L9,3 L6,12 H2"/>
+                            </RadioButton>
+
+                            <Grid ToolTip="{Binding EnhancementSidebarTooltip}">
+                                <RadioButton Style="{DynamicResource IconRailButton}" GroupName="railNav"
+                                             IsChecked="{Binding IsEnhancementPage, Mode=OneWay}"
+                                             Command="{Binding NavigateCommand}" CommandParameter="enhancement">
+                                    <Path Width="15" Height="15" Stretch="Uniform"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                          StrokeThickness="1.65" StrokeLineJoin="Round"
+                                          Data="M12,3 L13.6,8.4 L19,10 L13.6,11.6 L12,17 L10.4,11.6 L5,10 L10.4,8.4 Z M18.5,15.5 L19.2,17.8 L21.5,18.5 L19.2,19.2 L18.5,21.5 L17.8,19.2 L15.5,18.5 L17.8,17.8 Z"/>
+                                </RadioButton>
+                                <Ellipse Width="6.5" Height="6.5" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,3,0"
+                                         Fill="{DynamicResource Brush.Success}" IsHitTestVisible="False"
+                                         Visibility="{Binding IsEnhancementConnected, Converter={StaticResource BoolToVis}}"/>
+                                <Ellipse Width="6.5" Height="6.5" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,3,0"
+                                         Fill="{DynamicResource Brush.Warning}" IsHitTestVisible="False"
+                                         Visibility="{Binding IsEnhancementWarning, Converter={StaticResource BoolToVis}}"/>
+                                <Ellipse Width="6.5" Height="6.5" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,3,3,0"
+                                         Fill="{DynamicResource Brush.Error}" IsHitTestVisible="False"
+                                         Visibility="{Binding IsEnhancementError, Converter={StaticResource BoolToVis}}"/>
+                            </Grid>
+
+                            <RadioButton Style="{DynamicResource IconRailButton}" GroupName="railNav"
+                                         IsChecked="{Binding IsPricingPage, Mode=OneWay}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="pricing"
+                                         ToolTip="用量与费用">
+                                <Path Width="15" Height="15" Stretch="Uniform"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                      StrokeThickness="1.65" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M4,20 H20 M7,16 V11 M12,16 V6 M17,16 V9"/>
+                            </RadioButton>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
+                <!-- 2B. 展开态：228px 完整左侧导航栏（顶部搜索筛选 + 紧凑 8 项工作区导航 + 底部当前账号/快速启动/代理实况） -->
+                <Border x:Name="SidebarDrawer" Grid.Column="1" Width="228"
+                        Background="{DynamicResource Brush.Sidebar}"
+                        BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,1,0"
+                        Visibility="{Binding IsDrawerExpanded, Converter={StaticResource BoolToVis}}">
+                    <DockPanel>
+                        <!-- 侧栏顶部：紧凑模块搜索框 -->
+                        <Border x:Name="DrawerHeader" DockPanel.Dock="Top" Padding="10,8,10,8"
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1">
+                            <Grid>
+                                <TextBox Style="{DynamicResource Input}" MinHeight="26" Padding="26,3,8,3" FontSize="11.5"
+                                         Text="{Binding DrawerSearchText, UpdateSourceTrigger=PropertyChanged}"
+                                         Tag="筛选模块…"/>
+                                <Path Width="12" Height="12" Stretch="Uniform" HorizontalAlignment="Left" Margin="8,0,0,0"
+                                      Stroke="{DynamicResource Brush.ContentMuted}" StrokeThickness="1.6" IsHitTestVisible="False"
+                                      Data="M11,19 A8,8 0 1,0 11,3 A8,8 0 1,0 11,19 M21,21 L16.65,16.65"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- 抽屉底部：常驻激活账号 + 快速启动卡片 + 进程代理状态行 -->
+                        <StackPanel x:Name="DrawerFooter" DockPanel.Dock="Bottom" Margin="10,0,10,8">
+                            <!-- 当前激活账号紧凑卡片 -->
+                            <Border CornerRadius="8" Padding="9,6" Margin="0,0,0,6"
+                                    ToolTip="{Binding ActiveAccountTooltip}" Cursor="Hand">
+                                <Border.InputBindings>
+                                    <MouseBinding MouseAction="LeftClick" Command="{Binding NavigateCommand}" CommandParameter="accounts"/>
+                                </Border.InputBindings>
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Background" Value="{DynamicResource Brush.Base2}"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource Brush.Border}"/>
+                                        <Setter Property="BorderThickness" Value="1"/>
+                                        <Style.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter Property="BorderBrush" Value="{DynamicResource Brush.BorderHover}"/>
+                                            </Trigger>
+                                            <DataTrigger Binding="{Binding HasActiveAccount}" Value="True">
+                                                <Setter Property="BorderBrush" Value="{DynamicResource Brush.PrimaryBorder}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,3">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Ellipse Width="6" Height="6" Margin="0,0,5,0" VerticalAlignment="Center">
+                                                <Ellipse.Style>
+                                                    <Style TargetType="Ellipse">
+                                                        <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding HasActiveAccount}" Value="True">
+                                                                <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Ellipse.Style>
+                                            </Ellipse>
+                                            <TextBlock Text="当前账号" FontSize="10" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                        <Border Grid.Column="1" Background="{DynamicResource Brush.PrimarySoft}" CornerRadius="999"
+                                                Padding="5,0.5" VerticalAlignment="Center"
+                                                Visibility="{Binding ActiveAccountTier, Converter={StaticResource StrToVis}}">
+                                            <TextBlock Text="{Binding ActiveAccountTier}" FontSize="9.5" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Brush.Primary}"/>
+                                        </Border>
+                                    </Grid>
+                                    <TextBlock Text="{Binding ActiveAccountName}" FontSize="11.5" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource Brush.Content}" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock Text="{Binding ActiveAccountEmail}" FontSize="10.5" Margin="0,1,0,0"
+                                               Foreground="{DynamicResource Brush.ContentMuted}" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 多品牌快速启动卡片 -->
+                            <Border Background="{DynamicResource Brush.Base2}" BorderBrush="{DynamicResource Brush.Border}"
+                                    BorderThickness="1" CornerRadius="8" Padding="7,5" Margin="0,0,0,6"
+                                    Visibility="{Binding IsDrawerLaunchTab, Converter={StaticResource BoolToVis}}">
+                                <StackPanel>
+                                    <Grid Margin="2,0,1,4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="快速启动" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
+                                        <Button Grid.Column="1" Style="{DynamicResource BtnGhost}" Content="管理"
+                                                Padding="5,1" MinHeight="18" FontSize="10" Foreground="{DynamicResource Brush.Primary}"
+                                                Click="OnManageQuickLaunchClick"
+                                                ToolTip="自定义品牌小卡片与启动项数量，或自动扫描本机已安装的 AI 工具"/>
+                                    </Grid>
+
+                                    <ScrollViewer MaxHeight="142" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                        <ItemsControl ItemsSource="{Binding QuickLaunchBrands}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Background="{DynamicResource Brush.Elevated}" BorderBrush="{DynamicResource Brush.Border}"
+                                                            BorderThickness="1" CornerRadius="6" Padding="6,4" Margin="0,0,0,3">
+                                                        <StackPanel>
+                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="1,0,0,3">
+                                                                <Ellipse Width="5" Height="5" Fill="{Binding AccentBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                                                <TextBlock Text="{Binding Name}" FontSize="10" FontWeight="SemiBold"
+                                                                           Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"
+                                                                           TextTrimming="CharacterEllipsis"/>
+                                                            </StackPanel>
+                                                            <ItemsControl ItemsSource="{Binding Items}">
+                                                                <ItemsControl.ItemsPanel>
+                                                                    <ItemsPanelTemplate>
+                                                                        <UniformGrid Columns="{Binding ColumnsCount}"/>
+                                                                    </ItemsPanelTemplate>
+                                                                </ItemsControl.ItemsPanel>
+                                                                <ItemsControl.ItemTemplate>
+                                                                    <DataTemplate>
+                                                                        <Button Style="{DynamicResource BtnQuickLaunch}" Padding="3,2" MinHeight="22" Margin="1,0" FontSize="10.5"
+                                                                                Content="{Binding Label}"
+                                                                                IsEnabled="{Binding IsAvailable}"
+                                                                                ToolTip="{Binding Tooltip}"
+                                                                                Command="{Binding DataContext.LaunchQuickItemCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                                CommandParameter="{Binding}"/>
+                                                                    </DataTemplate>
+                                                                </ItemsControl.ItemTemplate>
+                                                            </ItemsControl>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 底部实时代理状态条（紧凑单行） -->
+                            <Border Background="{DynamicResource Brush.Base2}" BorderBrush="{DynamicResource Brush.Border}"
+                                    BorderThickness="1" CornerRadius="8" Padding="9,5.5"
+                                    ToolTip="{Binding ProxyHealthTooltip}" Cursor="Hand">
+                                <Border.InputBindings>
+                                    <MouseBinding MouseAction="LeftClick" Command="{Binding NavigateCommand}" CommandParameter="proxy"/>
+                                </Border.InputBindings>
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="6.5" Height="6.5" Margin="0,0,7,0">
                                             <Ellipse.Style>
                                                 <Style TargetType="Ellipse">
                                                     <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
                                                     <Style.Triggers>
-                                                        <DataTrigger Binding="{Binding HasActiveAccount}" Value="True">
+                                                        <DataTrigger Binding="{Binding IsProxyRunning}" Value="True">
                                                             <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding IsProxyReconnecting}" Value="True">
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Warning}"/>
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
                                             </Ellipse.Style>
                                         </Ellipse>
-                                        <TextBlock Text="当前账号" FontSize="10.5" FontWeight="SemiBold"
-                                                   Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
+                                        <TextBlock Text="进程代理" FontSize="11.5" Foreground="{DynamicResource Brush.ContentSub}"/>
                                     </StackPanel>
-                                    <Border Grid.Column="1" Background="{DynamicResource Brush.PrimarySoft}" CornerRadius="5"
-                                            Padding="5,1" VerticalAlignment="Center"
-                                            Visibility="{Binding ActiveAccountTier, Converter={StaticResource StrToVis}}">
-                                        <TextBlock Text="{Binding ActiveAccountTier}" FontSize="9.5" FontWeight="Bold"
-                                                   Foreground="{DynamicResource Brush.Primary}"/>
-                                    </Border>
-                                </Grid>
-                                <TextBlock Text="{Binding ActiveAccountName}" FontSize="12.5" FontWeight="SemiBold"
-                                           Foreground="{DynamicResource Brush.Content}" TextTrimming="CharacterEllipsis"/>
-                                <TextBlock Text="{Binding ActiveAccountEmail}" FontSize="10.5" Margin="0,2,0,0"
-                                           Foreground="{DynamicResource Brush.ContentMuted}" TextTrimming="CharacterEllipsis"/>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- 统一外层「快速启动」大卡片：内部嵌套可配置的多品牌小卡片（超 3 个品牌时自动平滑滚动） -->
-                        <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
-                                BorderThickness="1" CornerRadius="10" Padding="6,5" Margin="0,0,0,5">
-                            <StackPanel>
-                                <Grid Margin="3,0,2,4">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="快速启动" FontSize="10.5" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
-                                    <Button Grid.Column="1" Style="{DynamicResource BtnGhost}" Content="管理"
-                                            Padding="5,1" FontSize="10" Foreground="{DynamicResource Brush.Primary}"
-                                            Click="OnManageQuickLaunchClick"
-                                            ToolTip="自定义品牌小卡片与启动项数量，或自动扫描本机已安装的 AI 工具"/>
-                                </Grid>
-
-                                <ScrollViewer MaxHeight="146" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                                    <ItemsControl ItemsSource="{Binding QuickLaunchBrands}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Border Background="{DynamicResource Brush.Base2}" BorderBrush="{DynamicResource Brush.Border}"
-                                                        BorderThickness="1" CornerRadius="7" Padding="6,3" Margin="0,0,0,3">
-                                                    <StackPanel>
-                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="1,0,0,2">
-                                                            <Ellipse Width="5.5" Height="5.5" Fill="{Binding AccentBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                                                            <TextBlock Text="{Binding Name}" FontSize="10" FontWeight="SemiBold"
-                                                                       Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"
-                                                                       TextTrimming="CharacterEllipsis"/>
-                                                        </StackPanel>
-                                                        <ItemsControl ItemsSource="{Binding Items}">
-                                                            <ItemsControl.ItemsPanel>
-                                                                <ItemsPanelTemplate>
-                                                                    <UniformGrid Columns="{Binding ColumnsCount}"/>
-                                                                </ItemsPanelTemplate>
-                                                            </ItemsControl.ItemsPanel>
-                                                            <ItemsControl.ItemTemplate>
-                                                                <DataTemplate>
-                                                                    <Button Style="{DynamicResource BtnQuickLaunch}" Padding="3,2" Margin="1,0" FontSize="10.5"
-                                                                            Content="{Binding Label}"
-                                                                            IsEnabled="{Binding IsAvailable}"
-                                                                            ToolTip="{Binding Tooltip}"
-                                                                            Command="{Binding DataContext.LaunchQuickItemCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                                            CommandParameter="{Binding}"/>
-                                                                </DataTemplate>
-                                                            </ItemsControl.ItemTemplate>
-                                                        </ItemsControl>
-                                                    </StackPanel>
-                                                </Border>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </ScrollViewer>
-                            </StackPanel>
-                        </Border>
-
-                        <!-- 实时代理状态胶囊 -->
-                        <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
-                                BorderThickness="1" CornerRadius="9" Padding="10,5" Margin="0,0,0,5"
-                                ToolTip="{Binding ProxyHealthTooltip}">
-                            <DockPanel>
-                                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse Width="8" Height="8" Margin="0,0,8,0">
-                                        <Ellipse.Style>
-                                            <Style TargetType="Ellipse">
-                                                <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
+                                    <TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" FontSize="11" FontWeight="SemiBold"
+                                               Text="{Binding ProxySidebarStatusText}">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
                                                 <Style.Triggers>
                                                     <DataTrigger Binding="{Binding IsProxyRunning}" Value="True">
-                                                        <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
                                                     </DataTrigger>
                                                     <DataTrigger Binding="{Binding IsProxyReconnecting}" Value="True">
-                                                        <Setter Property="Fill" Value="{DynamicResource Brush.Warning}"/>
+                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
-                                        </Ellipse.Style>
-                                    </Ellipse>
-                                    <TextBlock Text="进程代理" FontSize="12" Foreground="{DynamicResource Brush.ContentMuted}"/>
-                                </StackPanel>
-                                <TextBlock DockPanel.Dock="Right" HorizontalAlignment="Right" FontSize="12" FontWeight="SemiBold"
-                                           Text="{Binding ProxySidebarStatusText}">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock">
-                                            <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsProxyRunning}" Value="True">
-                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
-                                                </DataTrigger>
-                                                <DataTrigger Binding="{Binding IsProxyReconnecting}" Value="True">
-                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                            </DockPanel>
-                        </Border>
-
-                        <!-- 主题切换按钮 -->
-                        <Button Style="{DynamicResource BtnSecondary}" Command="{Binding ToggleThemeCommand}"
-                                HorizontalContentAlignment="Stretch" Padding="10,5">
-                            <DockPanel>
-                                <Path DockPanel.Dock="Left" Width="14" Height="14" Stretch="Uniform"
-                                      Stroke="{DynamicResource Brush.ContentSub}" StrokeThickness="1.7"
-                                      VerticalAlignment="Center" Margin="0,0,8,0"
-                                      Data="M12,3 A9,9 0 1,0 21,12 A7,7 0 0,1 12,3 Z"/>
-                                <TextBlock Text="{Binding ThemeToggleLabel}" FontSize="12" VerticalAlignment="Center"/>
-                            </DockPanel>
-                        </Button>
-
-                        <TextBlock Text="{Binding AppVersionText}" FontSize="10.5"
-                                   Foreground="{DynamicResource Brush.ContentMuted}" Opacity="0.65"
-                                   HorizontalAlignment="Center" Margin="0,4,0,2"/>
-                    </StackPanel>
-
-                    <!-- 主导航列表（没有滚动条：8 项连同上下间距必须能放进最小窗口高度 680，有排版测试把关） -->
-                    <StackPanel Margin="0,2,0,0">
-                        <TextBlock Text="工作台" FontSize="10.5" FontWeight="SemiBold"
-                                   Foreground="{DynamicResource Brush.ContentMuted}" Opacity="0.7"
-                                   Margin="22,2,0,3"/>
-
-                        <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
-                                     IsChecked="{Binding IsDashboardPage, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="dashboard">
-                            <StackPanel Orientation="Horizontal">
-                                <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
-                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
-                                      StrokeThickness="1.7" StrokeLineJoin="Round"
-                                      Data="M3,3 H10 V10 H3 Z M14,3 H21 V10 H14 Z M3,14 H10 V21 H3 Z M14,14 H21 V21 H14 Z"/>
-                                <TextBlock Text="仪表盘" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </RadioButton>
-
-                        <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
-                                     IsChecked="{Binding IsAccountsPage, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="accounts">
-                            <DockPanel>
-                                <Border DockPanel.Dock="Right" Background="{DynamicResource Brush.Base3}"
-                                        CornerRadius="9" Padding="7,1.5" VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding AccountCount}" FontSize="11" FontWeight="SemiBold"
-                                               Foreground="{DynamicResource Brush.ContentMuted}"/>
-                                </Border>
-                                <StackPanel Orientation="Horizontal">
-                                    <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
-                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
-                                          StrokeThickness="1.7" StrokeLineJoin="Round"
-                                          Data="M16,21 V19 A4,4 0 0,0 12,15 H6 A4,4 0 0,0 2,19 V21 M9,11 A4,4 0 1,0 9,3 A4,4 0 1,0 9,11 M22,21 V19 A4,4 0 0,0 19,15.1 M16,3.1 A4,4 0 0,1 16,10.9"/>
-                                    <TextBlock Text="账号管理" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </DockPanel>
-                        </RadioButton>
-
-                        <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
-                                     IsChecked="{Binding IsProxyPage, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="proxy">
-                            <DockPanel>
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
-                                             Visibility="{Binding IsProxyRunning, Converter={StaticResource BoolToVis}}"
-                                             Fill="{DynamicResource Brush.Success}"/>
-                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
-                                             Visibility="{Binding IsProxyReconnecting, Converter={StaticResource BoolToVis}}"
-                                             Fill="{DynamicResource Brush.Warning}"/>
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal">
-                                    <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
-                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
-                                          StrokeThickness="1.7" StrokeLineJoin="Round"
-                                          Data="M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 M2,12 H22 M12,2 A15,15 0 0,1 16,12 A15,15 0 0,1 12,22 A15,15 0 0,1 8,12 A15,15 0 0,1 12,2"/>
-                                    <TextBlock Text="进程代理" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </DockPanel>
-                        </RadioButton>
-
-                        <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
-                                     IsChecked="{Binding IsConnectionsPage, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="connections">
-                            <StackPanel Orientation="Horizontal">
-                                <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
-                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
-                                      StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                      Data="M22,12 H18 L15,21 L9,3 L6,12 H2"/>
-                                <TextBlock Text="连接监控" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </RadioButton>
-
-                        <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
-                                     IsChecked="{Binding IsEnhancementPage, Mode=OneWay}"
-                                     ToolTip="{Binding EnhancementSidebarTooltip}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="enhancement">
-                            <DockPanel>
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
-                                             Visibility="{Binding IsEnhancementConnected, Converter={StaticResource BoolToVis}}"
-                                             Fill="{DynamicResource Brush.Success}"/>
-                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
-                                             Visibility="{Binding IsEnhancementWarning, Converter={StaticResource BoolToVis}}"
-                                             Fill="{DynamicResource Brush.Warning}"/>
-                                    <Ellipse Width="7" Height="7" VerticalAlignment="Center"
-                                             Visibility="{Binding IsEnhancementError, Converter={StaticResource BoolToVis}}"
-                                             Fill="{DynamicResource Brush.Error}"/>
-                                </StackPanel>
-                                <StackPanel Orientation="Horizontal">
-                                    <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
-                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
-                                          StrokeThickness="1.7" StrokeLineJoin="Round"
-                                          Data="M12,3 L13.6,8.4 L19,10 L13.6,11.6 L12,17 L10.4,11.6 L5,10 L10.4,8.4 Z M18.5,15.5 L19.2,17.8 L21.5,18.5 L19.2,19.2 L18.5,21.5 L17.8,19.2 L15.5,18.5 L17.8,17.8 Z"/>
-                                    <TextBlock Text="Antigravity 增强" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </DockPanel>
-                        </RadioButton>
-
-                        <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
-                                     IsChecked="{Binding IsPricingPage, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="pricing">
-                            <StackPanel Orientation="Horizontal">
-                                <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
-                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
-                                      StrokeThickness="1.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                      Data="M4,20 H20 M7,16 V11 M12,16 V6 M17,16 V9"/>
-                                <TextBlock Text="用量与费用" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </RadioButton>
-
-                        <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
-                                     IsChecked="{Binding IsLogsPage, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="logs">
-                            <StackPanel Orientation="Horizontal">
-                                <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
-                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
-                                      StrokeThickness="1.7" StrokeLineJoin="Round"
-                                      Data="M4,5 H20 M4,10 H20 M4,15 H14 M4,20 H10"/>
-                                <TextBlock Text="运行日志" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </RadioButton>
-
-                        <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
-                                     IsChecked="{Binding IsSettingsPage, Mode=OneWay}"
-                                     Command="{Binding NavigateCommand}" CommandParameter="settings">
-                            <StackPanel Orientation="Horizontal">
-                                <Path Width="16" Height="16" Stretch="Uniform" Margin="0,0,11,0"
-                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
-                                      StrokeThickness="1.7" StrokeLineJoin="Round"
-                                      Data="M12,15 A3,3 0 1,0 12,9 A3,3 0 1,0 12,15 M19.4,15 A1.65,1.65 0 0,0 19.73,16.82 L19.79,16.88 A2,2 0 1,1 16.96,19.71 L16.9,19.65 A1.65,1.65 0 0,0 15.08,19.32 A1.65,1.65 0 0,0 14.08,20.83 V21 A2,2 0 1,1 10.08,21 V20.91 A1.65,1.65 0 0,0 9,19.4 A1.65,1.65 0 0,0 7.18,19.73 L7.12,19.79 A2,2 0 1,1 4.29,16.96 L4.35,16.9 A1.65,1.65 0 0,0 4.68,15.08 A1.65,1.65 0 0,0 3.17,14.08 H3 A2,2 0 1,1 3,10.08 H3.09 A1.65,1.65 0 0,0 4.6,9 A1.65,1.65 0 0,0 4.27,7.18 L4.21,7.12 A2,2 0 1,1 7.04,4.29 L7.1,4.35 A1.65,1.65 0 0,0 8.92,4.68 H9 A1.65,1.65 0 0,0 10,3.17 V3 A2,2 0 1,1 14,3 V3.09 A1.65,1.65 0 0,0 15,4.6 A1.65,1.65 0 0,0 16.82,4.27 L16.88,4.21 A2,2 0 1,1 19.71,7.04 L19.65,7.1 A1.65,1.65 0 0,0 19.32,8.92 V9 A1.65,1.65 0 0,0 20.83,10 H21 A2,2 0 1,1 21,14 H20.91 A1.65,1.65 0 0,0 19.4,15 Z"/>
-                                <TextBlock Text="系统设置" VerticalAlignment="Center"/>
-                            </StackPanel>
-                        </RadioButton>
-                    </StackPanel>
-                </DockPanel>
-            </Border>
-
-            <!-- ========== 右侧主工作区 ========== -->
-            <Grid Grid.Column="1">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="42"/>
-                    <RowDefinition Height="*"/>
-                </Grid.RowDefinitions>
-
-                <!-- 极简无边框标题栏 -->
-                <Border Grid.Row="0" Background="Transparent"
-                        MouseLeftButtonDown="OnTitleBarMouseLeftButtonDown">
-                    <DockPanel Margin="18,0,8,0">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Style="{DynamicResource WindowChromeBtn}" ToolTip="最小化" Click="OnMinimizeClick">
-                                <Path Data="M0,5 L10,5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3"/>
-                            </Button>
-                            <Button Style="{DynamicResource WindowChromeBtn}" ToolTip="最大化 / 还原" Click="OnMaximizeClick">
-                                <Path Data="M0.5,0.5 H9.5 V9.5 H0.5 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3"/>
-                            </Button>
-                            <Button Style="{DynamicResource WindowCloseBtn}" ToolTip="最小化到托盘" Click="OnCloseClick">
-                                <Path Data="M1,1 L9,9 M9,1 L1,9" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4"/>
-                            </Button>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </DockPanel>
+                            </Border>
                         </StackPanel>
-                        <TextBlock VerticalAlignment="Center" FontSize="11.5" Foreground="{DynamicResource Brush.ContentMuted}" Opacity="0.6"
-                                   Text="管理员模式 · 窗口关闭后将常驻系统托盘"/>
+
+                        <!-- 抽屉主导航列表（紧凑高密度 8 项，无滚动条，最小窗口 680px + 225% DPI 零裁切） -->
+                        <StackPanel x:Name="DrawerNavPanel" Margin="0,4,0,0"
+                                    Visibility="{Binding IsDrawerNavTab, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="WORKSPACE" FontFamily="{StaticResource Font.Mono}" FontSize="9.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource Brush.ContentMuted}" Opacity="0.75"
+                                       Margin="16,2,0,3"/>
+
+                            <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
+                                         Visibility="{Binding ShowDrawerNavDashboard, Converter={StaticResource BoolToVis}}"
+                                         IsChecked="{Binding IsDashboardPage, Mode=OneWay}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="dashboard">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Width="14" Height="14" Stretch="Uniform" Margin="0,0,9,0"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                          StrokeThickness="1.6" StrokeLineJoin="Round"
+                                          Data="M3,3 H10 V10 H3 Z M14,3 H21 V10 H14 Z M3,14 H10 V21 H3 Z M14,14 H21 V21 H14 Z"/>
+                                    <TextBlock Text="仪表盘" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </RadioButton>
+
+                            <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
+                                         Visibility="{Binding ShowDrawerNavAccounts, Converter={StaticResource BoolToVis}}"
+                                         IsChecked="{Binding IsAccountsPage, Mode=OneWay}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="accounts">
+                                <DockPanel>
+                                    <Border DockPanel.Dock="Right" Background="{DynamicResource Brush.Base3}"
+                                            CornerRadius="999" Padding="6,0.5" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding AccountCount}" FontFamily="{StaticResource Font.Mono}" FontSize="10" FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource Brush.ContentSub}"/>
+                                    </Border>
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Width="14" Height="14" Stretch="Uniform" Margin="0,0,9,0"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                              StrokeThickness="1.6" StrokeLineJoin="Round"
+                                              Data="M16,21 V19 A4,4 0 0,0 12,15 H6 A4,4 0 0,0 2,19 V21 M9,11 A4,4 0 1,0 9,3 A4,4 0 1,0 9,11 M22,21 V19 A4,4 0 0,0 19,15.1 M16,3.1 A4,4 0 0,1 16,10.9"/>
+                                        <TextBlock Text="账号管理" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </RadioButton>
+
+                            <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
+                                         Visibility="{Binding ShowDrawerNavProxy, Converter={StaticResource BoolToVis}}"
+                                         IsChecked="{Binding IsProxyPage, Mode=OneWay}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="proxy">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="6" Height="6" VerticalAlignment="Center"
+                                                 Visibility="{Binding IsProxyRunning, Converter={StaticResource BoolToVis}}"
+                                                 Fill="{DynamicResource Brush.Success}"/>
+                                        <Ellipse Width="6" Height="6" VerticalAlignment="Center"
+                                                 Visibility="{Binding IsProxyReconnecting, Converter={StaticResource BoolToVis}}"
+                                                 Fill="{DynamicResource Brush.Warning}"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Width="14" Height="14" Stretch="Uniform" Margin="0,0,9,0"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                              StrokeThickness="1.6" StrokeLineJoin="Round"
+                                              Data="M12,2 A10,10 0 1,0 12,22 A10,10 0 1,0 12,2 M2,12 H22 M12,2 A15,15 0 0,1 16,12 A15,15 0 0,1 12,22 A15,15 0 0,1 8,12 A15,15 0 0,1 12,2"/>
+                                        <TextBlock Text="进程代理" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </RadioButton>
+
+                            <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
+                                         Visibility="{Binding ShowDrawerNavConnections, Converter={StaticResource BoolToVis}}"
+                                         IsChecked="{Binding IsConnectionsPage, Mode=OneWay}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="connections">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Width="14" Height="14" Stretch="Uniform" Margin="0,0,9,0"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                          StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          Data="M22,12 H18 L15,21 L9,3 L6,12 H2"/>
+                                    <TextBlock Text="连接监控" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </RadioButton>
+
+                            <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
+                                         Visibility="{Binding ShowDrawerNavEnhancement, Converter={StaticResource BoolToVis}}"
+                                         IsChecked="{Binding IsEnhancementPage, Mode=OneWay}"
+                                         ToolTip="{Binding EnhancementSidebarTooltip}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="enhancement">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="6" Height="6" VerticalAlignment="Center"
+                                                 Visibility="{Binding IsEnhancementConnected, Converter={StaticResource BoolToVis}}"
+                                                 Fill="{DynamicResource Brush.Success}"/>
+                                        <Ellipse Width="6" Height="6" VerticalAlignment="Center"
+                                                 Visibility="{Binding IsEnhancementWarning, Converter={StaticResource BoolToVis}}"
+                                                 Fill="{DynamicResource Brush.Warning}"/>
+                                        <Ellipse Width="6" Height="6" VerticalAlignment="Center"
+                                                 Visibility="{Binding IsEnhancementError, Converter={StaticResource BoolToVis}}"
+                                                 Fill="{DynamicResource Brush.Error}"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Width="14" Height="14" Stretch="Uniform" Margin="0,0,9,0"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                              StrokeThickness="1.6" StrokeLineJoin="Round"
+                                              Data="M12,3 L13.6,8.4 L19,10 L13.6,11.6 L12,17 L10.4,11.6 L5,10 L10.4,8.4 Z M18.5,15.5 L19.2,17.8 L21.5,18.5 L19.2,19.2 L18.5,21.5 L17.8,19.2 L15.5,18.5 L17.8,17.8 Z"/>
+                                        <TextBlock Text="Antigravity 增强" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </RadioButton>
+
+                            <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
+                                         Visibility="{Binding ShowDrawerNavPricing, Converter={StaticResource BoolToVis}}"
+                                         IsChecked="{Binding IsPricingPage, Mode=OneWay}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="pricing">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Width="14" Height="14" Stretch="Uniform" Margin="0,0,9,0"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                          StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                          Data="M4,20 H20 M7,16 V11 M12,16 V6 M17,16 V9"/>
+                                    <TextBlock Text="用量与费用" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </RadioButton>
+
+                            <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
+                                         Visibility="{Binding ShowDrawerNavLogs, Converter={StaticResource BoolToVis}}"
+                                         IsChecked="{Binding IsLogsPage, Mode=OneWay}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="logs">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Width="14" Height="14" Stretch="Uniform" Margin="0,0,9,0"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                          StrokeThickness="1.6" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+                                          Data="M4,6 H20 M4,12 H20 M4,18 H14"/>
+                                    <TextBlock Text="运行日志" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </RadioButton>
+
+                            <RadioButton Style="{DynamicResource SidebarNavButton}" GroupName="nav"
+                                         Visibility="{Binding ShowDrawerNavSettings, Converter={StaticResource BoolToVis}}"
+                                         IsChecked="{Binding IsSettingsPage, Mode=OneWay}"
+                                         Command="{Binding NavigateCommand}" CommandParameter="settings">
+                                <StackPanel Orientation="Horizontal">
+                                    <Path Width="14" Height="14" Stretch="Uniform" Margin="0,0,9,0"
+                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                          StrokeThickness="1.6" StrokeLineJoin="Round"
+                                          Data="M12,15 A3,3 0 1,0 12,9 A3,3 0 1,0 12,15 M19.4,15 A1.65,1.65 0 0,0 19.73,16.82 L19.79,16.88 A2,2 0 1,1 16.96,19.71 L16.9,19.65 A1.65,1.65 0 0,0 15.08,19.32 A1.65,1.65 0 0,0 14.08,20.83 V21 A2,2 0 1,1 10.08,21 V20.91 A1.65,1.65 0 0,0 9,19.4 A1.65,1.65 0 0,0 7.18,19.73 L7.12,19.79 A2,2 0 1,1 4.29,16.96 L4.35,16.9 A1.65,1.65 0 0,0 4.68,15.08 A1.65,1.65 0 0,0 3.17,14.08 H3 A2,2 0 1,1 3,10.08 H3.09 A1.65,1.65 0 0,0 4.6,9 A1.65,1.65 0 0,0 4.27,7.18 L4.21,7.12 A2,2 0 1,1 7.04,4.29 L7.1,4.35 A1.65,1.65 0 0,0 8.92,4.68 H9 A1.65,1.65 0 0,0 10,3.17 V3 A2,2 0 1,1 14,3 V3.09 A1.65,1.65 0 0,0 15,4.6 A1.65,1.65 0 0,0 16.82,4.27 L16.88,4.21 A2,2 0 1,1 19.71,7.04 L19.65,7.1 A1.65,1.65 0 0,0 19.32,8.92 V9 A1.65,1.65 0 0,0 20.83,10 H21 A2,2 0 1,1 21,14 H20.91 A1.65,1.65 0 0,0 19.4,15 Z"/>
+                                    <TextBlock Text="系统设置" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </RadioButton>
+                        </StackPanel>
                     </DockPanel>
                 </Border>
 
-                <!-- 页面内容宿主 -->
-                <ContentControl x:Name="ContentHost" Grid.Row="1"/>
+                <!-- 2C. 主工作画布 -->
+                <Grid Grid.Column="2" Background="{DynamicResource Brush.Base}">
+                    <ContentControl x:Name="ContentHost"/>
 
-                <!-- Toast 悬浮提示 -->
-                <Border x:Name="ToastBorder" Grid.Row="1"
-                        Background="{DynamicResource Brush.ToastBg}"
-                        BorderBrush="{DynamicResource Brush.ToastBorder}" BorderThickness="1"
-                        CornerRadius="11" Padding="16,10"
-                        HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                        Margin="0,0,0,28" Visibility="Collapsed" Panel.ZIndex="99">
-                    <Border.Effect>
-                        <DropShadowEffect BlurRadius="22" ShadowDepth="6" Opacity="0.35" Color="#000000"/>
-                    </Border.Effect>
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Primary}" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="ToastText" FontSize="13" Foreground="#F8FAFC"
-                                   MaxWidth="560" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                    </StackPanel>
-                </Border>
+                    <!-- 高对比 HUD Toast 悬浮条（深浅主题统一 rgba(15,18,26,0.92) + #f4f4f5 亮字） -->
+                    <Border x:Name="ToastBorder"
+                            Background="{DynamicResource Brush.ToastBg}"
+                            BorderBrush="{DynamicResource Brush.ToastBorder}" BorderThickness="1"
+                            CornerRadius="8" Padding="13,8"
+                            HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                            Margin="0,0,0,22" Visibility="Collapsed" Panel.ZIndex="98">
+                        <Border.Effect>
+                            <DropShadowEffect BlurRadius="18" ShadowDepth="4" Opacity="0.32" Color="#000000"/>
+                        </Border.Effect>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="6" Height="6" Fill="{DynamicResource Brush.Primary}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="ToastText" FontSize="12" Foreground="{DynamicResource Brush.HudFg}"
+                                       MaxWidth="560" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
             </Grid>
+
+            <!-- ==================== 3. Ctrl+K 快捷命令面板浮层（高对比浮层卡片） ==================== -->
+            <Border Grid.Row="0" Grid.RowSpan="2" Panel.ZIndex="120"
+                    Background="{DynamicResource Brush.Overlay}"
+                    Visibility="{Binding IsCommandPaletteOpen, Converter={StaticResource BoolToVis}}"
+                    MouseLeftButtonDown="OnCommandPaletteBackdropClick">
+                <Border Width="520" MaxHeight="420" VerticalAlignment="Top" Margin="0,68,0,0"
+                        Background="{DynamicResource Brush.Elevated}"
+                        BorderBrush="{DynamicResource Brush.BorderHover}" BorderThickness="1"
+                        CornerRadius="12" Padding="0"
+                        MouseLeftButtonDown="OnCommandPaletteCardClick">
+                    <Border.Effect>
+                        <DropShadowEffect BlurRadius="28" ShadowDepth="8" Opacity="0.38" Color="#000000"/>
+                    </Border.Effect>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+
+                        <Border Grid.Row="0" BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1" Padding="12,9">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <Path Grid.Column="0" Width="14" Height="14" Stretch="Uniform" Margin="0,0,9,0"
+                                      Stroke="{DynamicResource Brush.Primary}" StrokeThickness="1.7"
+                                      Data="M11,19 A8,8 0 1,0 11,3 A8,8 0 1,0 11,19 M21,21 L16.65,16.65"/>
+                                <Grid Grid.Column="1" VerticalAlignment="Center">
+                                    <TextBlock Text="输入页面名称、快捷动作或客户端名称…" FontSize="12.5"
+                                               Foreground="{DynamicResource Brush.ContentMuted}" Opacity="0.72"
+                                               IsHitTestVisible="False" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding CommandPaletteQuery}" Value="">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBox x:Name="CommandPaletteInput"
+                                             Background="Transparent" BorderThickness="0" Padding="0" MinHeight="22"
+                                             FontSize="12.5" Foreground="{DynamicResource Brush.Content}"
+                                             CaretBrush="{DynamicResource Brush.Primary}"
+                                             Text="{Binding CommandPaletteQuery, UpdateSourceTrigger=PropertyChanged}"
+                                             PreviewKeyDown="OnCommandPaletteInputKeyDown"/>
+                                </Grid>
+                                <Border Grid.Column="2" Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
+                                        BorderThickness="1" CornerRadius="4" Padding="5,1" VerticalAlignment="Center">
+                                    <TextBlock Text="ESC" FontFamily="{StaticResource Font.Mono}" FontSize="9.5"
+                                               Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <ListBox x:Name="CommandPaletteList" Grid.Row="1"
+                                 ItemsSource="{Binding FilteredPaletteCommands}"
+                                 Background="Transparent" BorderThickness="0" Padding="6"
+                                 MaxHeight="300" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 MouseDoubleClick="OnCommandPaletteItemActivate">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                    <Setter Property="Padding" Value="0"/>
+                                    <Setter Property="Margin" Value="0,1"/>
+                                    <Setter Property="Background" Value="Transparent"/>
+                                    <Setter Property="Cursor" Value="Hand"/>
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="ListBoxItem">
+                                                <Border x:Name="bd" Background="Transparent" CornerRadius="6" Padding="9,6">
+                                                    <ContentPresenter/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="bd" Property="Background" Value="{DynamicResource Brush.Hover}"/>
+                                                    </Trigger>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Setter TargetName="bd" Property="Background" Value="{DynamicResource Brush.PrimarySoft}"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid MouseLeftButtonUp="OnCommandPaletteRowClick">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Grid.Column="0" Background="{DynamicResource Brush.Base3}" CornerRadius="4"
+                                                Padding="5,1" Margin="0,0,8,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Category}" FontSize="10" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                        </Border>
+                                        <TextBlock Grid.Column="1" Text="{Binding Title}" FontSize="12"
+                                                   Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center"
+                                                   TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding Shortcut}" FontFamily="{StaticResource Font.Mono}"
+                                                   FontSize="10" Foreground="{DynamicResource Brush.ContentMuted}"
+                                                   VerticalAlignment="Center" Margin="8,0,0,0"
+                                                   Visibility="{Binding Shortcut, Converter={StaticResource StrToVis}}"/>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <Border Grid.Row="2" Background="{DynamicResource Brush.Sidebar}"
+                                BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,1,0,0"
+                                CornerRadius="0,0,12,12" Padding="12,6">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Left" Text="Enter 执行 · ↑↓ 选择 · Esc 关闭" FontSize="10.5"
+                                           Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                <TextBlock DockPanel.Dock="Right" Text="AIToolManager Command Palette" FontFamily="{StaticResource Font.Mono}"
+                                           FontSize="10" Foreground="{DynamicResource Brush.ContentMuted}" HorizontalAlignment="Right"/>
+                            </DockPanel>
+                        </Border>
+                    </Grid>
+                </Border>
+            </Border>
         </Grid>
     </Border>
 </Window>

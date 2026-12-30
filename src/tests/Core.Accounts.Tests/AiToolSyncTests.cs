@@ -621,20 +621,25 @@ public sealed class AiToolSyncTests : IDisposable
         const string baseUrl = "http://127.0.0.1:5029";
 
         var accountStore = new AccountStore(_tempDir);
-        var legacyFp = new DeviceProfile(
+        var serverFp = new DeviceProfile(
             "11112222-3333-4444-5555-666677778888",
             new string('a', 64),
             "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
             "{ABCDEF12-3456-7890-ABCD-EF1234567890}");
+        var differentLocalFp = new DeviceProfile(
+            "99998888-7777-4666-8555-444433332222",
+            new string('f', 64),
+            "ffffffff-eeee-4ddd-8ccc-bbbbbbbbbbbb",
+            "{FEDCBA98-7654-3210-FEDC-BA9876543210}");
         accountStore.Save(new Account
         {
             Email = "legacy@example.com",
             Name = "Legacy Account",
-            DeviceProfile = legacyFp,
+            DeviceProfile = differentLocalFp,
             Token = new TokenData { Email = "legacy@example.com", RefreshToken = "old-rt" },
         });
 
-        string? boundFingerprintOnServer = null;
+        bool bindProfileWasCalled = false;
         bool? sawExclusiveDesktop = null;
         var uploadedGoogleKeys = new List<string>();
 
@@ -643,15 +648,10 @@ public sealed class AiToolSyncTests : IDisposable
             await Task.CompletedTask;
             string path = req.RequestUri!.AbsolutePath;
             string bodyText = Encoding.UTF8.GetString(body);
-            if (req.Method == HttpMethod.Post && path == "/sync/v1/google/accounts/g-legacy/bind-device-profile")
+            if (req.Method == HttpMethod.Post && path.EndsWith("/bind-device-profile", StringComparison.Ordinal))
             {
-                using var doc = JsonDocument.Parse(bodyText);
-                boundFingerprintOnServer = doc.RootElement.GetProperty("deviceProfile").GetProperty("machineId").GetString();
-                return JsonResponse(HttpStatusCode.OK, JsonSerializer.Serialize(new
-                {
-                    success = true,
-                    data = new { updated = true, deviceProfileFingerprint = "11112222" },
-                }));
+                bindProfileWasCalled = true;
+                return JsonResponse(HttpStatusCode.InternalServerError, """{"success":false,"message":"desktop must not overwrite server fingerprint"}""");
             }
             if (req.Method == HttpMethod.Post && path == "/sync/v1/google/accounts/g-legacy/lease")
             {
@@ -675,10 +675,10 @@ public sealed class AiToolSyncTests : IDisposable
                         refreshed = true,
                         deviceProfile = new
                         {
-                            machineId = legacyFp.MachineId,
-                            macMachineId = legacyFp.MacMachineId,
-                            devDeviceId = legacyFp.DevDeviceId,
-                            sqmId = legacyFp.SqmId,
+                            machineId = serverFp.MachineId,
+                            macMachineId = serverFp.MacMachineId,
+                            devDeviceId = serverFp.DevDeviceId,
+                            sqmId = serverFp.SqmId,
                         },
                         proxyEnabled = false,
                         proxyDisabledByLease = true,
@@ -717,21 +717,9 @@ public sealed class AiToolSyncTests : IDisposable
             },
         };
 
-        // 1. 预保留本地老号原指纹上报 AI-Tool（防止老号被分配新指纹）
-        var remoteDto = new SyncGoogleAccountDto
-        {
-            Id = "g-legacy",
-            Email = "legacy@example.com",
-            HasDeviceProfile = false,
-            IsEnabled = true,
-        };
-        bool preserved = await googleSwitcher.TryPreserveLegacyLocalFingerprintAsync(
-            remoteDto, accountStore, syncClient, baseUrl, token, null);
-        Assert.True(preserved);
-        Assert.Equal(legacyFp.MachineId, boundFingerprintOnServer);
-
-        // 2. 申请桌面独占租约并执行安全切号（验证严格顺序：关闭运行中客户端 → 写独立指纹 → 写凭据 → 重启）
+        // 1. 申请桌面独占租约并执行安全切号：以 AI-Tool 服务端指纹为唯一权威，绝不反向覆盖服务端指纹，且严格遵循关进程→写指纹→写凭据→重启顺序
         var lease = await syncClient.LeaseGoogleCredentialAsync(baseUrl, token, null, "g-legacy", forceRefresh: false, exclusiveDesktop: true);
+        Assert.False(bindProfileWasCalled);
         Assert.True(sawExclusiveDesktop);
         Assert.True(lease.ProxyDisabledByLease);
         Assert.False(lease.ProxyEnabled);
@@ -742,7 +730,7 @@ public sealed class AiToolSyncTests : IDisposable
         Assert.True(switchRes.Success, switchRes.Message);
         Assert.True(switchRes.ProxyDisabledByLease);
         Assert.Equal("11112222", switchRes.FingerprintShort);
-        Assert.Equal(legacyFp, fakeEnv.WrittenFingerprint);
+        Assert.Equal(serverFp, fakeEnv.WrittenFingerprint);
         Assert.Equal(new[] { "close:classic", "fingerprint", "vscdb:classic", "launch:classic" }, fakeEnv.Order);
 
         // 3. 本机 Antigravity 请求日志通过后台守护器幂等回传至 /sync/v1/google/usage-logs

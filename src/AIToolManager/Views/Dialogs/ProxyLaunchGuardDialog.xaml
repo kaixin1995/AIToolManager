@@ -13,34 +13,34 @@
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
     <WindowChrome.WindowChrome>
-        <WindowChrome CaptionHeight="42" ResizeBorderThickness="0" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
+        <WindowChrome CaptionHeight="36" ResizeBorderThickness="0" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
     </WindowChrome.WindowChrome>
 
     <Border BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" Background="{DynamicResource Brush.Base}">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="42"/>
+                <RowDefinition Height="36"/>
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
             <!-- 顶部标题栏 -->
-            <Border Grid.Row="0" Background="{DynamicResource Brush.Sidebar}"
+            <Border Grid.Row="0" Background="{DynamicResource Brush.TitleBar}"
                     BorderBrush="{DynamicResource Brush.Border}" BorderThickness="0,0,0,1"
                     MouseLeftButtonDown="OnTitleDrag">
-                <Grid Margin="18,0,6,0">
+                <Grid Margin="14,0,4,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse Width="8" Height="8" Fill="{DynamicResource Brush.Warning}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="WindowTitleText" Text="启动前代理检查" FontSize="13" FontWeight="SemiBold"
+                        <Ellipse Width="7" Height="7" Fill="{DynamicResource Brush.Warning}" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="WindowTitleText" Text="启动前代理检查" FontSize="12.5" FontWeight="SemiBold"
                                    Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center"/>
                     </StackPanel>
                     <Button x:Name="CloseBtn" Grid.Column="1" Style="{DynamicResource WindowCloseBtn}" Click="OnCancel" ToolTip="关闭">
-                        <Path Data="M1,1 L9,9 M9,1 L1,9"
+                        <Path Data="M1,1 L8,8 M8,1 L1,8"
                               Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              StrokeThickness="1.4"/>
+                              StrokeThickness="1.35"/>
                     </Button>
                 </Grid>
             </Border>

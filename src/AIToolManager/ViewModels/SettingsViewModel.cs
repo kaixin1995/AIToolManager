@@ -193,7 +193,7 @@ public partial class SettingsViewModel : ObservableObject
                     AppServices.SaveConfigInBackground();
                 }
             }
-            var missingGoogleScopes = new[] { "google:read", "google:lease", "google:report", "google:usage" }
+            var missingGoogleScopes = new[] { "google:read", "google:lease", "google:usage" }
                 .Where(s => ping.Scopes is null || !ping.Scopes.Contains(s, StringComparer.OrdinalIgnoreCase))
                 .ToArray();
             string scopeHint = missingGoogleScopes.Length > 0

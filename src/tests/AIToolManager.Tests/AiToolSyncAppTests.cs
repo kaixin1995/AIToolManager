@@ -146,9 +146,23 @@ public class AiToolSyncAppTests
             var noopSync = await AppServices.CodexSyncWorker.RunSyncOnceAsync();
             Assert.Null(noopSync.Error);
             var standaloneAccountsVm = AppTestHost.RunOnUi(() => new AccountsViewModel());
-            Assert.True(standaloneAccountsVm.IsAntigravityTab);
-            Assert.False(standaloneAccountsVm.IsGoogleAiToolTab);
-            Assert.False(standaloneAccountsVm.IsCodexTab);
+            try
+            {
+                Assert.False(standaloneAccountsVm.IsAiToolSyncEnabled);
+                Assert.True(standaloneAccountsVm.IsLocalStandaloneMode);
+                Assert.True(standaloneAccountsVm.IsAntigravityTab);
+                Assert.False(standaloneAccountsVm.IsGoogleAiToolTab);
+                Assert.False(standaloneAccountsVm.IsCodexTab);
+
+                // 未开启 AI-Tool 时，尝试切换云端 Tab 必须保持在纯本地独立模式
+                await standaloneAccountsVm.SwitchProviderTabCommand.ExecuteAsync("google-aitool");
+                Assert.True(standaloneAccountsVm.IsAntigravityTab);
+                Assert.False(standaloneAccountsVm.IsGoogleAiToolTab);
+            }
+            finally
+            {
+                standaloneAccountsVm.Dispose();
+            }
         }
         finally
         {
@@ -204,8 +218,18 @@ public class AiToolSyncAppTests
             };
 
             var accountsVm = AppTestHost.RunOnUi(() => new AccountsViewModel());
+            try
+            {
             var toasts = new List<string>();
             accountsVm.Toast += m => toasts.Add(m);
+
+            // 开启 AI-Tool 后与本地账号页互斥：默认自动进入 Antigravity (AI-Tool)，且不允许回切本地 Tab
+            Assert.True(accountsVm.IsAiToolSyncEnabled);
+            Assert.True(accountsVm.IsGoogleAiToolTab);
+            Assert.False(accountsVm.IsAntigravityTab);
+            await accountsVm.SwitchProviderTabCommand.ExecuteAsync("antigravity");
+            Assert.True(accountsVm.IsGoogleAiToolTab);
+            Assert.False(accountsVm.IsAntigravityTab);
 
             // 切换到 Codex Tab -> 自动触发首次拉取
             await accountsVm.SwitchProviderTabCommand.ExecuteAsync("codex");
@@ -299,9 +323,51 @@ public class AiToolSyncAppTests
                     comp.Wrap(Encoding.UTF8.GetBytes(rolloutText)).ToArray());
             }
 
-            await accountsVm.Codex.SyncUsageNowAsync();
+            // 验证后台守护器推送 StatusChanged 时，Codex 与 Antigravity(AI-Tool) 的日志回传摘要实时刷新（无需手动点按钮）
+            var workerRun = await AppServices.CodexSyncWorker.RunSyncOnceAsync(forceRefreshSources: true);
+            Assert.Null(workerRun.Error);
             Assert.Contains("resp:resp_e2e_001", uploadedUsageKeys);
+            AppTestHost.RunOnUi(() => { }); // 冲刷 Dispatcher 队列中的 BeginInvoke 状态回调
             Assert.Contains("待传 0 条", accountsVm.Codex.UsageSyncSummaryText);
+            Assert.Contains("累计 1 条", accountsVm.Codex.UsageSyncSummaryText);
+            Assert.Contains("待传 0 条", accountsVm.GoogleCloud.UsageSyncSummaryText);
+
+            // 验证开启 AI-Tool 后仪表盘绝不走本地直刷或本地直切，防止本机 IP 与 AI-Tool 代理池撞车
+            var dashVm = AppTestHost.RunOnUi(() => new DashboardViewModel());
+            try
+            {
+                bool localRefreshCalled = false;
+                bool cloudRefreshCalled = false;
+                string? navigatedPage = null;
+                dashVm.RemoteQuotaRefreshRequested += () => { localRefreshCalled = true; return Task.FromResult((0, 0)); };
+                dashVm.CloudAccountsRefreshRequested += () => { cloudRefreshCalled = true; return Task.CompletedTask; };
+                dashVm.NavigateRequested += p => navigatedPage = p;
+                AppTestHost.RunOnUi(dashVm.SyncAutoRefreshPresetFromConfig);
+                Assert.True(dashVm.IsAiToolSyncEnabled);
+                Assert.False(dashVm.IsLocalStandaloneMode);
+                await dashVm.RefreshAllQuotasAsync();
+                Assert.False(localRefreshCalled);
+                Assert.True(cloudRefreshCalled);
+                await dashVm.SwitchToBestAsync();
+                Assert.Equal("accounts", navigatedPage);
+            }
+            finally
+            {
+                dashVm.Dispose();
+            }
+
+            // 关闭 AI-Tool 联动后立刻恢复纯本地独立模式
+            AppServices.Config.AiToolSync.Enabled = false;
+            AppTestHost.RunOnUi(() => accountsVm.SyncAiToolModeFromConfig(autoLoadIfEmpty: false));
+            Assert.False(accountsVm.IsAiToolSyncEnabled);
+            Assert.True(accountsVm.IsAntigravityTab);
+            Assert.False(accountsVm.IsGoogleAiToolTab);
+            Assert.False(accountsVm.IsCodexTab);
+            }
+            finally
+            {
+                accountsVm.Dispose();
+            }
         }
         finally
         {
@@ -419,7 +485,17 @@ public class AiToolSyncAppTests
                         VisualTreeHelper.SetRootDpi(window, new DpiScale(1.0, 1.0));
                         window.Width = 1260;
                         window.Height = 820;
+                        main.Navigate("dashboard");
+                        window.UpdateLayout();
+                        SaveVisualPng(window, Path.Combine(previewDir, $"dashboard-{theme.ToLowerInvariant()}-1260.png"));
+
                         main.Navigate("accounts");
+                        main.Accounts.IsAiToolSyncEnabled = false;
+                        main.Accounts.ActiveProviderTab = "antigravity";
+                        window.UpdateLayout();
+                        SaveVisualPng(window, Path.Combine(previewDir, $"accounts-empty-{theme.ToLowerInvariant()}-1260.png"));
+
+                        main.Accounts.IsAiToolSyncEnabled = true;
                         main.Accounts.ActiveProviderTab = "google-aitool";
                         main.Accounts.GoogleCloud.IsConnected = true;
                         main.Accounts.GoogleCloud.IsExclusiveDesktopEnabled = true;
@@ -456,11 +532,20 @@ public class AiToolSyncAppTests
                         window.Width = 1260;
                         window.Height = 820;
                         window.UpdateLayout();
+                        SaveVisualPng(window, Path.Combine(previewDir, $"settings-top-{theme.ToLowerInvariant()}-1260.png"));
                         var sv = Descendants((FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content).OfType<ScrollViewer>().FirstOrDefault();
                         sv?.ScrollToVerticalOffset(520);
                         window.UpdateLayout();
                         SaveVisualPng(window, Path.Combine(previewDir, $"settings-{theme.ToLowerInvariant()}-1260.png"));
                         sv?.ScrollToTop();
+
+                        main.Navigate("proxy");
+                        window.UpdateLayout();
+                        SaveVisualPng(window, Path.Combine(previewDir, $"proxy-{theme.ToLowerInvariant()}-1260.png"));
+
+                        main.Navigate("connections");
+                        window.UpdateLayout();
+                        SaveVisualPng(window, Path.Combine(previewDir, $"connections-{theme.ToLowerInvariant()}-1260.png"));
                     }
                     AIToolManager.App.App.ApplyThemeResource("Dark");
                 }
@@ -484,8 +569,9 @@ public class AiToolSyncAppTests
                         Assert.Equal(typeof(SettingsView), settingsView.GetType());
                         CheckViewTexts(settingsView, size, "settings", layoutProblems);
 
-                        // 2. AccountsView -> Codex Tab（卡片态、空态、搜索无匹配态）
+                        // 2. AccountsView -> Codex Tab（开启 AI-Tool 互斥模式：卡片态、空态、搜索无匹配态）
                         main.Navigate("accounts");
+                        main.Accounts.IsAiToolSyncEnabled = true;
                         main.Accounts.ActiveProviderTab = "codex";
                         main.Accounts.Codex.IsConnected = true;
                         main.Accounts.Codex.StatusBannerText = "已连接 AI-Tool · 共 4 个 Codex 账号（更新于 14:55:00）";
@@ -546,6 +632,8 @@ public class AiToolSyncAppTests
                         Assert.Contains("代理池运行中", gTexts);
                         Assert.Contains("独立指纹 #11112222", gTexts);
                         Assert.Contains("上游封禁", gTexts);
+                        Assert.DoesNotContain("同步指纹", gTexts);
+                        Assert.DoesNotContain("本地", gTexts);
                         foreach (var keyBlock in gBlocks.Where(b =>
                             TextOf(b) is "Gemini 5H" or "Gemini 周配额" or "88%" or "72%" or "95%" or "58%" or "4小时32分后重置" or "6天18小时31分后重置"))
                         {
@@ -579,6 +667,67 @@ public class AiToolSyncAppTests
 
         Assert.True(problems.Count == 0, "排版问题：" + Environment.NewLine + string.Join(Environment.NewLine, problems));
         Assert.True(bindingErrors.Count == 0, "WPF 绑定错误：" + Environment.NewLine + string.Join(Environment.NewLine, bindingErrors));
+    }
+
+    [Fact]
+    public void Workbench_shell_supports_collapsible_drawer_drawer_search_and_command_palette()
+    {
+        _ = Host;
+        AppTestHost.RunOnUi(() =>
+        {
+            var window = new MainWindow();
+            typeof(MainWindow).GetField("_runtimeInitialized", AppTestHost.Private)!.SetValue(window, true);
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -20000;
+            window.Top = -20000;
+            window.ShowInTaskbar = false;
+            window.ShowActivated = false;
+            window.Show();
+            try
+            {
+                var main = (MainViewModel)window.DataContext;
+
+                // 1. 左侧单一导航栏互斥切换：展开时仅显示完整侧栏（隐藏窄图标轨），折叠时无缝切换为 44px 窄图标轨
+                var sidebarDrawer = (Border)window.FindName("SidebarDrawer");
+                var iconRail = (Border)window.FindName("IconRailBorder");
+                Assert.True(main.IsDrawerExpanded);
+                Assert.Equal(Visibility.Visible, sidebarDrawer.Visibility);
+                Assert.Equal(Visibility.Collapsed, iconRail.Visibility);
+                main.ToggleDrawerCommand.Execute(null);
+                window.UpdateLayout();
+                Assert.False(main.IsDrawerExpanded);
+                Assert.Equal(Visibility.Collapsed, sidebarDrawer.Visibility);
+                Assert.Equal(Visibility.Visible, iconRail.Visibility);
+                Assert.Equal(44.0, iconRail.ActualWidth, 0.5);
+                main.ToggleDrawerCommand.Execute(null);
+                window.UpdateLayout();
+                Assert.True(main.IsDrawerExpanded);
+                Assert.Equal(Visibility.Visible, sidebarDrawer.Visibility);
+                Assert.Equal(Visibility.Collapsed, iconRail.Visibility);
+
+                // 2. 抽屉内搜索过滤
+                main.DrawerSearchText = "代理";
+                Assert.True(main.ShowDrawerNavProxy);
+                Assert.False(main.ShowDrawerNavSettings);
+                main.DrawerSearchText = "";
+                Assert.True(main.ShowDrawerNavSettings);
+
+                // 3. Ctrl+K 命令面板打开、过滤并执行导航命令
+                main.OpenCommandPalette();
+                Assert.True(main.IsCommandPaletteOpen);
+                main.CommandPaletteQuery = "连接监控";
+                Assert.Contains(main.FilteredPaletteCommands, c => c.Id == "nav-connections");
+                var navConn = main.FilteredPaletteCommands.Single(c => c.Id == "nav-connections");
+                main.ExecutePaletteCommand(navConn);
+                Assert.False(main.IsCommandPaletteOpen);
+                Assert.True(main.IsConnectionsPage);
+            }
+            finally
+            {
+                window.PrepareForExit();
+                window.Close();
+            }
+        });
     }
 
     private static void SaveVisualPng(FrameworkElement visual, string filePath)
