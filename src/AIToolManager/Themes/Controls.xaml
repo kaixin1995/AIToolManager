@@ -609,7 +609,8 @@
 
     <!-- ===== 状态徽章（全圆角 pill rounded-full，10-11px 紧凑字体） ===== -->
     <Style x:Key="BadgeBase" TargetType="Border">
-        <Setter Property="CornerRadius" Value="999"/>
+        <!-- WPF CornerRadius 超过半高时会按宽高比拉成椭圆，取 10 恰好适配 18~22px 胶囊 -->
+        <Setter Property="CornerRadius" Value="10"/>
         <Setter Property="Padding" Value="7,2"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>

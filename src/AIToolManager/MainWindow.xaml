@@ -71,7 +71,7 @@
                         <TextBlock Text="AIToolManager" FontSize="12.5" FontWeight="SemiBold"
                                    Foreground="{DynamicResource Brush.Content}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                         <Border Background="{DynamicResource Brush.Base3}" BorderBrush="{DynamicResource Brush.Border}"
-                                BorderThickness="1" CornerRadius="999" Padding="6,1" Margin="7,0,0,0" VerticalAlignment="Center">
+                                BorderThickness="1" CornerRadius="9" Padding="6,1" Margin="7,0,0,0" VerticalAlignment="Center">
                             <TextBlock Text="{Binding AppVersionShort}" FontFamily="{StaticResource Font.Mono}"
                                        FontSize="10" Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
                         </Border>
@@ -210,7 +210,7 @@
                                           StrokeThickness="1.65" StrokeLineJoin="Round"
                                           Data="M16,21 V19 A4,4 0 0,0 12,15 H6 A4,4 0 0,0 2,19 V21 M9,11 A4,4 0 1,0 9,3 A4,4 0 1,0 9,11 M22,21 V19 A4,4 0 0,0 19,15.1 M16,3.1 A4,4 0 0,1 16,10.9"/>
                                 </RadioButton>
-                                <Border Background="{DynamicResource Brush.PrimarySolid}" CornerRadius="999"
+                                <Border Background="{DynamicResource Brush.PrimarySolid}" CornerRadius="7"
                                         Padding="3.5,0" MinWidth="13" Height="13"
                                         HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,1,0"
                                         IsHitTestVisible="False">
@@ -344,7 +344,7 @@
                                             <TextBlock Text="当前账号" FontSize="10" FontWeight="SemiBold"
                                                        Foreground="{DynamicResource Brush.ContentMuted}" VerticalAlignment="Center"/>
                                         </StackPanel>
-                                        <Border Grid.Column="1" Background="{DynamicResource Brush.PrimarySoft}" CornerRadius="999"
+                                        <Border Grid.Column="1" Background="{DynamicResource Brush.PrimarySoft}" CornerRadius="9"
                                                 Padding="5,0.5" VerticalAlignment="Center"
                                                 Visibility="{Binding ActiveAccountTier, Converter={StaticResource StrToVis}}">
                                             <TextBlock Text="{Binding ActiveAccountTier}" FontSize="9.5" FontWeight="SemiBold"
@@ -487,7 +487,7 @@
                                          Command="{Binding NavigateCommand}" CommandParameter="accounts">
                                 <DockPanel>
                                     <Border DockPanel.Dock="Right" Background="{DynamicResource Brush.Base3}"
-                                            CornerRadius="999" Padding="6,0.5" VerticalAlignment="Center">
+                                            CornerRadius="8" Padding="6,0.5" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding AccountCount}" FontFamily="{StaticResource Font.Mono}" FontSize="10" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource Brush.ContentSub}"/>
                                     </Border>

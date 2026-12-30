@@ -1,0 +1,279 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布版本标签（如 v1.0.0.17 或 v1.1.0）'
+        required: true
+        type: string
+      prerelease:
+        description: '标记为预发布（Pre-release）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build, Verify & Publish Release (win-x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release version metadata
+        id: meta
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $env:INPUT_TAG.Trim()
+          } else {
+            $env:GITHUB_REF_NAME.Trim()
+          }
+
+          if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?$') {
+            throw "版本号格式无效：$tag（必须符合 vMAJOR.MINOR.PATCH 或 vMAJOR.MINOR.PATCH.REVISION，例如 v1.0.0.17 或 v1.1.0-beta.1）"
+          }
+
+          $major = $Matches[1]
+          $minor = $Matches[2]
+          $patch = $Matches[3]
+          $rev   = if ([string]::IsNullOrEmpty($Matches[4])) { '0' } else { $Matches[4] }
+          $pre   = $Matches[5]
+
+          $semver = if ([string]::IsNullOrEmpty($Matches[4])) {
+            "$major.$minor.$patch"
+          } else {
+            "$major.$minor.$patch.$rev"
+          }
+          if (-not [string]::IsNullOrEmpty($pre)) {
+            $semver = "$semver-$pre"
+          }
+
+          $asmVersion = "$major.$minor.$patch.$rev"
+          $isPrerelease = (-not [string]::IsNullOrEmpty($pre)) -or ($env:INPUT_PRERELEASE -eq 'true')
+
+          Write-Host "Tag:             $tag"
+          Write-Host "Package Version: $semver"
+          Write-Host "AssemblyVersion: $asmVersion"
+          Write-Host "Pre-release:     $isPrerelease"
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$semver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "asm_version=$asmVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Fetch and verify Netch v1.9.7 native binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $netchUrl = 'https://github.com/netchx/netch/releases/download/1.9.7/Netch.7z'
+          $tempRoot = Join-Path $env:RUNNER_TEMP 'netch-1.9.7'
+          $archive  = Join-Path $tempRoot 'Netch.7z'
+          $extract  = Join-Path $tempRoot 'extracted'
+          New-Item -ItemType Directory -Force -Path $extract | Out-Null
+
+          $downloaded = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            try {
+              Write-Host "Downloading Netch v1.9.7 (attempt $attempt/3)..."
+              Invoke-WebRequest -Uri $netchUrl -OutFile $archive -UseBasicParsing -TimeoutSec 120
+              $downloaded = $true
+              break
+            } catch {
+              Write-Warning "Download attempt $attempt failed: $($_.Exception.Message)"
+              if ($attempt -eq 3) { throw }
+              Start-Sleep -Seconds (3 * $attempt)
+            }
+          }
+          if (-not $downloaded) { throw 'Failed to download Netch.7z' }
+
+          & 7z x $archive "-o$extract" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z extraction failed with code $LASTEXITCODE" }
+
+          $expectedHashes = @{
+            'Redirector.bin' = 'EF325B06656B68302ED90B7C76877A845DF62C44182B59100D32E612CF7F514B'
+            'nfapi.dll'      = 'F0519B24F076F52F12353D955EF89863963B5988130233673F2F4A4445E842CC'
+            'nfdriver.sys'   = '4AF6F672119F4F13E33B8914630EEDEA97D299B5C92C2105A4015DD0CA6E933E'
+          }
+
+          $destDir = Join-Path $env:GITHUB_WORKSPACE 'src\assets\bin'
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+
+          foreach ($name in $expectedHashes.Keys) {
+            $found = Get-ChildItem -Path $extract -Filter $name -Recurse -File | Select-Object -First 1
+            if (-not $found) { throw "Missing expected binary in Netch.7z: $name" }
+
+            $actualHash = (Get-FileHash -Path $found.FullName -Algorithm SHA256).Hash.ToUpperInvariant()
+            $expected   = $expectedHashes[$name]
+            if ($actualHash -ne $expected) {
+              throw "SHA-256 mismatch for $name! Expected $expected, got $actualHash"
+            }
+
+            Copy-Item -Path $found.FullName -Destination (Join-Path $destDir $name) -Force
+            Write-Host "Verified & staged $name ($actualHash)"
+          }
+
+      - name: Build solution & run core test gate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver    = '${{ steps.meta.outputs.version }}'
+          $asmVer = '${{ steps.meta.outputs.asm_version }}'
+
+          dotnet restore src/AIToolManager.sln
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet build src/AIToolManager.sln -c Release --no-restore `
+            "-p:Version=$ver" "-p:AssemblyVersion=$asmVer" "-p:FileVersion=$asmVer"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $projects = @(
+            'src/tests/Core.Common.Tests/Core.Common.Tests.csproj',
+            'src/tests/Core.Accounts.Tests/Core.Accounts.Tests.csproj',
+            'src/tests/Core.Proxy.Tests/Core.Proxy.Tests.csproj',
+            'src/tests/Core.Enhancement.Tests/Core.Enhancement.Tests.csproj'
+          )
+          foreach ($proj in $projects) {
+            Write-Host "=== Release gate test: $proj ==="
+            dotnet test $proj -c Release --no-build --logger "console;verbosity=minimal"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Publish single-file packages (standalone & framework-dependent win-x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag    = '${{ steps.meta.outputs.tag }}'
+          $ver    = '${{ steps.meta.outputs.version }}'
+          $asmVer = '${{ steps.meta.outputs.asm_version }}'
+
+          $relDir = Join-Path $env:GITHUB_WORKSPACE 'dist\release'
+          New-Item -ItemType Directory -Force -Path $relDir | Out-Null
+
+          function Build-ReleaseZip {
+            param(
+              [string]$VariantName,
+              [bool]$SelfContained,
+              [string]$ZipFileName
+            )
+
+            $pubDir = Join-Path $env:GITHUB_WORKSPACE "dist\publish-$VariantName"
+            $pkgDir = Join-Path $env:GITHUB_WORKSPACE "dist\package-$VariantName"
+            if (Test-Path $pubDir) { Remove-Item $pubDir -Recurse -Force }
+            if (Test-Path $pkgDir) { Remove-Item $pkgDir -Recurse -Force }
+            New-Item -ItemType Directory -Force -Path $pubDir, $pkgDir | Out-Null
+
+            $scFlag = if ($SelfContained) { 'true' } else { 'false' }
+            dotnet publish src/AIToolManager/AIToolManager.csproj `
+              -c Release `
+              -r win-x64 `
+              "--self-contained" $scFlag `
+              -p:PublishSingleFile=true `
+              -p:IncludeNativeLibrariesForSelfExtract=true `
+              -p:IncludeAllContentForSelfExtract=true `
+              -p:DebugType=none `
+              -p:DebugSymbols=false `
+              "-p:Version=$ver" `
+              "-p:AssemblyVersion=$asmVer" `
+              "-p:FileVersion=$asmVer" `
+              -o $pubDir
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $exePath = Join-Path $pubDir 'AIToolManager.exe'
+            if (-not (Test-Path $exePath)) { throw "Published executable missing: $exePath" }
+
+            Copy-Item -Path $exePath -Destination (Join-Path $pkgDir 'AIToolManager.exe') -Force
+            Copy-Item -Path (Join-Path $env:GITHUB_WORKSPACE 'README.md') -Destination (Join-Path $pkgDir 'README.md') -Force
+
+            $mitLicense = Join-Path $env:GITHUB_WORKSPACE 'src\Core.Enhancement\Injection\LICENSE-agy-powertools.txt'
+            if (Test-Path $mitLicense) {
+              $licDir = Join-Path $pkgDir 'LICENSES'
+              New-Item -ItemType Directory -Force -Path $licDir | Out-Null
+              Copy-Item -Path $mitLicense -Destination (Join-Path $licDir 'LICENSE-agy-powertools.txt') -Force
+            }
+
+            $zipPath = Join-Path $relDir $ZipFileName
+            Push-Location $pkgDir
+            try {
+              & 7z a -tzip -mx=9 $zipPath * | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "Failed to create $ZipFileName ($LASTEXITCODE)" }
+            } finally {
+              Pop-Location
+            }
+
+            return [pscustomobject]@{
+              ZipName = $ZipFileName
+              ZipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+              ExeHash = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+          }
+
+          $standalone = Build-ReleaseZip -VariantName 'standalone' -SelfContained $true  -ZipFileName "AIToolManager-$tag-win-x64-standalone.zip"
+          $lite       = Build-ReleaseZip -VariantName 'lite'       -SelfContained $false -ZipFileName "AIToolManager-$tag-win-x64-net8-lite.zip"
+
+          @(
+            "$($standalone.ZipHash)  $($standalone.ZipName)"
+            "$($lite.ZipHash)  $($lite.ZipName)"
+          ) | Set-Content -Path (Join-Path $relDir 'SHA256SUMS.txt') -Encoding utf8
+
+          $fence = '```'
+          $notesLines = @(
+            "## AIToolManager $tag (Windows x64)"
+            ''
+            '### 下载选型（均已内置并校验 SHA-256 的 Netch v1.9.7 原生代理驱动）'
+            "- **``$($standalone.ZipName)``**（推荐 · 独立版）：内置完整 .NET 8 运行时，解压即用，适合任意 Windows 10/11 x64 电脑。"
+            "- **``$($lite.ZipName)``**（轻量版 · 约 6.5 MB）：需本机已安装 [.NET 8 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/8.0)。"
+            ''
+            '### 快速使用'
+            '1. 解压后双击 **`AIToolManager.exe`**，在 UAC 提示中允许管理员权限（仅用于 `netfilter2` 内核进程分流驱动）。'
+            '2. **便携模式**：在 `AIToolManager.exe` 同级目录新建空白文件 `portable.flag` 后启动，所有配置与账号数据将保存在同级 `data\` 目录。'
+            '3. **完全独立可用**：未配置 AI-Tool 服务端时，所有本地多账号管理、进程代理、多品牌快速启动与 Antigravity 增强均 100% 独立可用。'
+            ''
+            '### 校验和（SHA-256）'
+            "${fence}text"
+            "$($standalone.ZipHash)  $($standalone.ZipName)"
+            "$($lite.ZipHash)  $($lite.ZipName)"
+            $fence
+            ''
+            '> 开源合规声明：内含组件分别遵循 GPLv3（netchx/netch v1.9.7）、CC BY-NC-SA 4.0（Antigravity-Manager 参考设计）与 MIT（agy-powertools 参考实现）。'
+          )
+          $notesLines | Set-Content -Path (Join-Path $relDir 'RELEASE_NOTES.md') -Encoding utf8
+
+          Get-ChildItem $relDir | Format-Table Name, Length -AutoSize
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: AIToolManager ${{ steps.meta.outputs.tag }}
+          body_path: dist/release/RELEASE_NOTES.md
+          draft: false
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/release/AIToolManager-${{ steps.meta.outputs.tag }}-win-x64-standalone.zip
+            dist/release/AIToolManager-${{ steps.meta.outputs.tag }}-win-x64-net8-lite.zip
+            dist/release/SHA256SUMS.txt

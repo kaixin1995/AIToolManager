@@ -6,6 +6,7 @@ reference-projects/
 [Oo]bj/
 [Oo]ut/
 publish/
+dist/
 artifacts/
 *.user
 *.suo

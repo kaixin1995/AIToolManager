@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+  pull_request:
+    branches: [ main ]
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore src/AIToolManager.sln
+
+      - name: Build solution (Release)
+        run: dotnet build src/AIToolManager.sln -c Release --no-restore
+
+      - name: Run core unit tests (Common / Accounts / Proxy / Enhancement)
+        shell: pwsh
+        run: |
+          $projects = @(
+            'src/tests/Core.Common.Tests/Core.Common.Tests.csproj',
+            'src/tests/Core.Accounts.Tests/Core.Accounts.Tests.csproj',
+            'src/tests/Core.Proxy.Tests/Core.Proxy.Tests.csproj',
+            'src/tests/Core.Enhancement.Tests/Core.Enhancement.Tests.csproj'
+          )
+          foreach ($proj in $projects) {
+            Write-Host "=== Testing $proj ==="
+            dotnet test $proj -c Release --no-build --logger "console;verbosity=minimal"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
