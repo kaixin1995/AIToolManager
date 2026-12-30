@@ -975,7 +975,7 @@ public sealed class AiToolSyncTests : IDisposable
         }
 
         public bool WriteFileCredentials(TokenData token, string keyringPayload) => true;
-        public bool WriteAgyCli(string keyringPayload) => true;
+        public bool WriteAgyCli(TokenData token, string keyringPayload) => true;
 
         public void WriteDeviceFingerprint(DeviceFingerprintService fingerprints, DeviceProfile profile, VscDbInjector injector, string? exePath)
         {

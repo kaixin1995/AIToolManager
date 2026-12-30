@@ -575,6 +575,7 @@ public partial class AccountsViewModel : ObservableObject, IDisposable
         }
         AutoRefreshPresetKey = cfg.IntervalMinutes switch
         {
+            2 => "2",
             3 => "3",
             5 => "5",
             10 => "10",
@@ -602,7 +603,22 @@ public partial class AccountsViewModel : ObservableObject, IDisposable
         AppServices.Config.AutoRefresh.IntervalMinutes = minutes;
         AppServices.SaveConfigInBackground();
         SyncAutoRefreshPresetFromConfig();
-        Toast?.Invoke($"已开启自动刷新：每 {minutes} 分钟自动更新一次额度");
+        Toast?.Invoke(IsAiToolSyncEnabled
+            ? $"已开启 AI-Tool 自动刷额：每 {minutes} 分钟经服务端更新一次额度"
+            : $"已开启自动刷新：每 {minutes} 分钟自动更新一次额度");
+    }
+
+    /// <summary>AI-Tool 云端联动模式下的统一后台静默刷额（并行调用 AI-Tool 服务端刷新 Antigravity 与 Codex 额度）。</summary>
+    public async Task<(int Ok, int Fail)> RefreshAiToolQuotasSilentlyAsync(bool forceAll = false, CancellationToken ct = default)
+    {
+        if (AppServices.Config?.AiToolSync?.Enabled != true)
+            return (0, 0);
+        var googleTask = GoogleCloud.RefreshAllQuotasSilentlyAsync(forceAll, ct);
+        var codexTask = Codex.RefreshAllQuotasSilentlyAsync(forceAll, ct);
+        await Task.WhenAll(googleTask, codexTask);
+        var (gOk, gFail) = await googleTask;
+        var (cOk, cFail) = await codexTask;
+        return (gOk + cOk, gFail + cFail);
     }
 
     /// <summary>把增强功能记录的额度估算贴到对应的账号行上（估算只对在 Antigravity 里实际用过的账号存在）。</summary>

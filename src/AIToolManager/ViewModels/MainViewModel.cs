@@ -353,8 +353,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         };
         Dashboard.CloudAccountsRefreshRequested += async () =>
         {
-            await Accounts.GoogleCloud.LoadFromAiToolAsync();
-            await Accounts.Codex.LoadFromAiToolAsync();
+            await Accounts.RefreshAiToolQuotasSilentlyAsync(forceAll: true);
             await Dashboard.RefreshAsync();
         };
 

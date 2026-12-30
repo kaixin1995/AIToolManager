@@ -183,21 +183,20 @@
                 </StackPanel>
             </Grid>
 
-            <!-- ========== 自动刷新频率快捷控制条（关闭 / 3分 / 5分 / 10分 / 30分） ========== -->
+            <!-- ========== 自动刷新频率快捷控制条（关闭 / 2分 / 3分 / 5分 / 10分 / 30分） ========== -->
             <Border Style="{DynamicResource CardInset}" Padding="11,6" Margin="0,0,0,10">
                 <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse Width="6" Height="6" Fill="{DynamicResource Brush.Primary}" Margin="0,0,7,0" VerticalAlignment="Center"/>
-                        <TextBlock Text="{Binding AutoRefreshStatusText}" Style="{DynamicResource TextMuted}"
-                                   Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
-                                Visibility="{Binding IsLocalStandaloneMode, Converter={StaticResource BoolToVis}}">
+                    <DockPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                        <Ellipse DockPanel.Dock="Left" Width="6" Height="6" Fill="{DynamicResource Brush.Primary}" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding AutoRefreshStatusText}" ToolTip="{Binding AutoRefreshStatusText}"
+                                   Style="{DynamicResource TextMuted}" Foreground="{DynamicResource Brush.ContentSub}"
+                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock Text="自动刷新频率：" Style="{DynamicResource TextMuted}" FontSize="11"
                                    VerticalAlignment="Center" Margin="0,0,6,0"/>
                         <Border Background="{DynamicResource Brush.Base}" BorderBrush="{DynamicResource Brush.Border}"
@@ -206,6 +205,9 @@
                                 <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="关闭" Padding="8,3" FontSize="11"
                                              IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=0, Mode=OneWay}"
                                              Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="0"/>
+                                <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="2 分钟" Padding="8,3" FontSize="11"
+                                             IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=2, Mode=OneWay}"
+                                             Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="2"/>
                                 <RadioButton Style="{DynamicResource SegmentTab}" GroupName="dashAutoRefresh" Content="3 分钟" Padding="8,3" FontSize="11"
                                              IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=3, Mode=OneWay}"
                                              Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="3"/>
@@ -221,9 +223,6 @@
                             </StackPanel>
                         </Border>
                     </StackPanel>
-                    <Button Grid.Column="2" Style="{DynamicResource BtnGhost}" Content="管理云端账号 →" Padding="8,3" FontSize="11"
-                            Visibility="{Binding IsAiToolSyncEnabled, Converter={StaticResource BoolToVis}}"
-                            Command="{Binding GoToPageCommand}" CommandParameter="accounts"/>
                 </Grid>
             </Border>
 

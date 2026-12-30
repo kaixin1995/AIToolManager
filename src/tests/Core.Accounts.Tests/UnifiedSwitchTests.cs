@@ -61,7 +61,7 @@ internal sealed class FakeSwitchEnvironment : ISwitchEnvironment
         return true;
     }
 
-    public bool WriteAgyCli(string keyringPayload)
+    public bool WriteAgyCli(TokenData token, string keyringPayload)
     {
         Trace.Add("Write:AgyCli");
         return true;
@@ -223,6 +223,139 @@ public class UnifiedSwitchTests
             Assert.False(result.Success);
             Assert.Empty(result.SwitchedTargets);
             Assert.Empty(env.Trace);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void KeyringStore_BuildPayload_And_IsUnifiedClient_DistinguishPersonalAndUnifiedSlots()
+    {
+        var personal = new TokenData
+        {
+            AccessToken = "ya29.personal",
+            RefreshToken = "1//rt-personal",
+            Email = "personal@example.com",
+            OauthClientKey = OAuthClients.PersonalKey,
+            ExpiryTimestamp = Account.NowSec() + 3600,
+        };
+        var unified = new TokenData
+        {
+            AccessToken = "ya29.unified",
+            RefreshToken = "1//rt-unified",
+            Email = "unified@example.com",
+            OauthClientKey = OAuthClients.EnterpriseKey,
+            ExpiryTimestamp = Account.NowSec() + 3600,
+        };
+
+        Assert.False(KeyringStore.IsUnifiedClient(personal));
+        Assert.True(KeyringStore.IsUnifiedClient(unified));
+
+        string personalPayload = KeyringStore.BuildPayload(personal, unified: false);
+        Assert.DoesNotContain("\"unified\"", personalPayload);
+        Assert.Contains("\"refresh_token\":\"1//rt-personal\"", personalPayload);
+
+        string unifiedPayload = KeyringStore.BuildPayload(unified, unified: true);
+        Assert.Contains("\"unified\":true", unifiedPayload);
+        Assert.Contains("\"refresh_token\":\"1//rt-unified\"", unifiedPayload);
+    }
+
+    [Fact]
+    public void FileCredentialStore_WriteAllToDirectory_CleansStaleUnifiedSlotOnPersonalSwitch_AndCreatesItOnUnifiedSwitch()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "agm-fcs-" + Guid.NewGuid().ToString("N"));
+        var geminiDir = Path.Combine(tempRoot, ".gemini");
+        var agyCliDir = Path.Combine(geminiDir, "antigravity-cli");
+        var appDataDir = Path.Combine(tempRoot, "Antigravity");
+        Directory.CreateDirectory(agyCliDir);
+        Directory.CreateDirectory(appDataDir);
+
+        string unifiedFlag = Path.Combine(geminiDir, "antigravity-unified-session");
+        string jetskiUnified = Path.Combine(geminiDir, "jetski-standalone-oauth-token-unified");
+        string agyUnified = Path.Combine(agyCliDir, "antigravity-oauth-token-unified");
+        string credScope = Path.Combine(appDataDir, "credential-user-scope");
+        string jetskiClassic = Path.Combine(geminiDir, "jetski-standalone-oauth-token");
+        string oauthCreds = Path.Combine(geminiDir, "oauth_creds.json");
+
+        try
+        {
+            // 预埋 Antigravity 2.43+ 遗留的 unified 会话残留文件
+            File.WriteAllText(unifiedFlag, "");
+            File.WriteAllText(jetskiUnified, "{\"unified\":true}");
+            File.WriteAllText(agyUnified, "{\"unified\":true}");
+            File.WriteAllText(credScope, "stale-scope-id");
+
+            var personal = new TokenData
+            {
+                AccessToken = "ya29.personal",
+                RefreshToken = "1//rt-personal",
+                Email = "personal@example.com",
+                OauthClientKey = OAuthClients.PersonalKey,
+                ExpiryTimestamp = Account.NowSec() + 3600,
+            };
+            string personalPayload = KeyringStore.BuildPayload(personal, unified: false);
+
+            Assert.True(FileCredentialStore.WriteAllToDirectory(personal, personalPayload, geminiDir, appDataDir));
+            Assert.True(File.Exists(jetskiClassic));
+            Assert.True(File.Exists(oauthCreds));
+            Assert.Equal(personalPayload, File.ReadAllText(jetskiClassic));
+            // 切回个人账号后，残留的 unified 槽位标志、镜像与 credential-user-scope 必须全部清除
+            Assert.False(File.Exists(unifiedFlag));
+            Assert.False(File.Exists(jetskiUnified));
+            Assert.False(File.Exists(agyUnified));
+            Assert.False(File.Exists(credScope));
+
+            // 切换到 Unified / GCP 客户端时，创建 unified 标志与 unified 镜像，并清除旧 credential-user-scope
+            File.WriteAllText(credScope, "another-old-scope");
+            var unified = new TokenData
+            {
+                AccessToken = "ya29.unified",
+                RefreshToken = "1//rt-unified",
+                Email = "unified@example.com",
+                OauthClientKey = OAuthClients.EnterpriseKey,
+                ExpiryTimestamp = Account.NowSec() + 3600,
+            };
+            string classicMirror = KeyringStore.BuildPayload(unified, unified: false);
+            Assert.True(FileCredentialStore.WriteAllToDirectory(unified, classicMirror, geminiDir, appDataDir));
+            Assert.True(File.Exists(unifiedFlag));
+            Assert.True(File.Exists(jetskiUnified));
+            Assert.Contains("\"unified\":true", File.ReadAllText(jetskiUnified));
+            Assert.False(File.Exists(credScope));
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task SwitchAllInstalled_MissingAicodeScope_EmitsClearReauthWarning()
+    {
+        const string classicExe = @"C:\Apps\Antigravity\Antigravity.exe";
+        var env = new FakeSwitchEnvironment
+        {
+            Installed = new InstalledClientsDiscovery(
+                Classic: new ClientTargetDiscovery(ClientDetectionStatus.AutoDetected, classicExe, new[] { classicExe }, "自动发现"),
+                Ide: new ClientTargetDiscovery(ClientDetectionStatus.NotFound, null, Array.Empty<string>(), "未安装"),
+                Cli: new ClientTargetDiscovery(ClientDetectionStatus.NotFound, null, Array.Empty<string>(), "未安装")),
+            Running = new ProcessKiller.ClientStatus(IdeRunning: false, ClassicRunning: false, IdeUserDataDir: null),
+        };
+        env.ExistingFiles.Add(classicExe);
+
+        var (svc, acc, dir) = CreateHarness(env);
+        try
+        {
+            acc.Token.Scope = "openid https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/userinfo.email";
+            var res = await svc.SwitchAllInstalledAsync(acc);
+            Assert.True(res.Success);
+            Assert.Contains("aicode", res.Message);
+
+            acc.Token.Scope = "openid https://www.googleapis.com/auth/cloud-platform https://www.googleapis.com/auth/aicode";
+            var resOk = await svc.SwitchAllInstalledAsync(acc);
+            Assert.True(resOk.Success);
+            Assert.DoesNotContain("缺少 aicode", resOk.Message);
         }
         finally
         {

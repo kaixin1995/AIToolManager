@@ -32,7 +32,7 @@ public interface ISwitchEnvironment
     bool WriteKeyring(TokenData token);
     bool WriteVscDb(string? exePath, string? userDataDir, bool ideTarget, Account account, VscDbInjector injector);
     bool WriteFileCredentials(TokenData token, string keyringPayload);
-    bool WriteAgyCli(string keyringPayload);
+    bool WriteAgyCli(TokenData token, string keyringPayload);
     void WriteDeviceFingerprint(DeviceFingerprintService fingerprints, DeviceProfile profile, VscDbInjector injector, string? exePath);
 }
 
@@ -80,8 +80,12 @@ internal sealed class SystemSwitchEnvironment : ISwitchEnvironment
     public bool WriteFileCredentials(TokenData token, string keyringPayload)
         => FileCredentialStore.WriteAll(token, keyringPayload);
 
-    public bool WriteAgyCli(string keyringPayload)
-        => FileCredentialStore.WriteAgyCli(keyringPayload);
+    public bool WriteAgyCli(TokenData token, string keyringPayload)
+    {
+        bool isUnified = KeyringStore.IsUnifiedClient(token);
+        var unifiedPayload = isUnified ? KeyringStore.BuildPayload(token, unified: true) : null;
+        return FileCredentialStore.WriteAgyCli(keyringPayload, isUnified, unifiedPayload);
+    }
 
     public void WriteDeviceFingerprint(DeviceFingerprintService fingerprints, DeviceProfile profile, VscDbInjector injector, string? exePath)
     {
@@ -228,7 +232,7 @@ public class SwitchService
 
             if (hasCli)
             {
-                bool cliFileOk = _env.WriteAgyCli(keyringPayload);
+                bool cliFileOk = _env.WriteAgyCli(account.Token, keyringPayload);
                 if (keyringOk || cliFileOk)
                     switched.Add(SwitchTarget.Agy);
                 else
@@ -290,6 +294,13 @@ public class SwitchService
 
             if (failedTargets.Count > 0)
                 detail += $"（部分失败：{string.Join("、", failedTargets)}）";
+
+            if (!string.IsNullOrWhiteSpace(account.Token.Scope)
+                && !account.Token.Scope.Contains("aicode", StringComparison.OrdinalIgnoreCase))
+            {
+                detail += "；⚠ 该账号令牌缺少 aicode 权限，新版 Antigravity 可能要求重新登录，请重新授权一次";
+                AppLog.Warn($"[全端切号] 账号 {account.Email} OAuth Scope 缺少 https://www.googleapis.com/auth/aicode");
+            }
 
             var msg = $"已切换至 {account.DisplayName}（{switchedText}）· {detail}";
             AppLog.Info($"[全端切号] {msg}");
@@ -486,7 +497,9 @@ public class SwitchService
             }
             case SwitchTarget.Agy:
             {
-                var fileOk = FileCredentialStore.WriteAgyCli(keyringPayload);
+                bool isUnified = KeyringStore.IsUnifiedClient(account.Token);
+                var unifiedPayload = isUnified ? KeyringStore.BuildPayload(account.Token, unified: true) : null;
+                var fileOk = FileCredentialStore.WriteAgyCli(keyringPayload, isUnified, unifiedPayload);
                 if (!keyringOk && !fileOk)
                     return (false, "agy CLI 凭据写入全部失败");
                 if (!fileOk)

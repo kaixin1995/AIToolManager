@@ -36,6 +36,7 @@ public class EnhancementHostTests
         public JsonObject Health { get; set; } = Healthy();
         public int RemainingHealthTimeouts { get; set; }
         public string SwarmLanguage { get; set; } = "zh-CN";
+        public bool SwarmActive { get; set; }
         public bool SwarmReady { get; set; } = true;
 
         public int Injections => Expressions.Count(expression => expression.StartsWith(InjectionPrefix, StringComparison.Ordinal));
@@ -108,7 +109,7 @@ public class EnhancementHostTests
             }
             else if (expression.StartsWith("({ready:Boolean(globalThis.__agyLocalization)", StringComparison.Ordinal))
             {
-                value = new JsonObject { ["ready"] = SwarmReady, ["lang"] = SwarmLanguage };
+                value = new JsonObject { ["ready"] = SwarmReady, ["lang"] = SwarmLanguage, ["active"] = SwarmActive };
             }
             else if (expression.StartsWith(ReplyPrefix, StringComparison.Ordinal))
             {
@@ -503,22 +504,33 @@ public class EnhancementHostTests
         await harness.Host.CheckNowAsync();
         var swarm = harness.Connections[0];
         Assert.Equal(0, swarm.SwarmApplies);
-        Assert.Contains("\"language\":\"zh-CN\"", swarm.Parameters["Page.addScriptToEvaluateOnNewDocument"]["source"]!.GetValue<string>());
+        // 默认 uiLocalization=false，Swarm iframe 不开启脚本汉化
+        Assert.Contains("\"uiLocalization\":false", swarm.Parameters["Page.addScriptToEvaluateOnNewDocument"]["source"]!.GetValue<string>());
 
-        Assert.NotNull(harness.Settings.SetPatch(TestSupport.Json("""{"language":"zh-TW"}"""), out _));
+        // 开启界面脚本汉化：Swarm 同步切换至 active=true + zh-CN
+        Assert.NotNull(harness.Settings.SetPatch(TestSupport.Json("""{"uiLocalization":true}"""), out _));
         await harness.Host.CheckNowAsync();
         Assert.Equal(1, swarm.SwarmApplies);
-        Assert.Contains(swarm.Expressions, expression => expression == "globalThis.__agyLocalization?.apply(\"zh-TW\",false)");
+        Assert.Contains(swarm.Expressions, expression => expression == "globalThis.__agyLocalization?.apply(\"zh-CN\",false,true)");
+
+        swarm.SwarmActive = true;
+        swarm.SwarmLanguage = "zh-CN";
+        Assert.NotNull(harness.Settings.SetPatch(TestSupport.Json("""{"language":"zh-TW"}"""), out _));
+        await harness.Host.CheckNowAsync();
+        Assert.Equal(2, swarm.SwarmApplies);
+        Assert.Contains(swarm.Expressions, expression => expression == "globalThis.__agyLocalization?.apply(\"zh-TW\",false,true)");
 
         swarm.SwarmReady = false;
         await harness.Host.CheckNowAsync();
         Assert.Equal(2, swarm.Expressions.Count(expression => expression.StartsWith("if(/^plugin:", StringComparison.Ordinal)));
 
-        Assert.NotNull(harness.Settings.SetPatch(TestSupport.Json("""{"enabled":false}"""), out _));
+        // 关闭 uiLocalization 或总开关：Swarm 立即还原为非汉化态
+        Assert.NotNull(harness.Settings.SetPatch(TestSupport.Json("""{"uiLocalization":false}"""), out _));
         swarm.SwarmReady = true;
+        swarm.SwarmActive = true;
         swarm.SwarmLanguage = "zh-TW";
         await harness.Host.CheckNowAsync();
-        Assert.Contains(swarm.Expressions, expression => expression == "globalThis.__agyLocalization?.apply(\"en\",false)");
+        Assert.Contains(swarm.Expressions, expression => expression == "globalThis.__agyLocalization?.apply(\"en\",false,false)");
     }
 
     [Fact]

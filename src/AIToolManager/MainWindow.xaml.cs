@@ -160,23 +160,7 @@ public partial class MainWindow : Window
                 try { await _vm.ProxyVm.ToggleAsync(); }
                 catch (Exception ex) { AppLog.Error($"托盘切换代理失败：{ex.Message}", ex); }
             }),
-            refreshAllQuotas: () => Dispatcher.BeginInvoke(async () =>
-            {
-                try
-                {
-                    if (AppServices.Config?.AiToolSync?.Enabled == true)
-                    {
-                        await _vm.Accounts.GoogleCloud.LoadFromAiToolAsync();
-                        await _vm.Accounts.Codex.LoadFromAiToolAsync();
-                        ShowToast("已从 AI-Tool 同步最新云端账号与额度");
-                    }
-                    else
-                    {
-                        await RunAutoRefreshCycleAsync("托盘手动触发", notifyToast: true);
-                    }
-                }
-                catch (Exception ex) { AppLog.Error($"托盘刷新配额失败：{ex.Message}", ex); }
-            }),
+            refreshAllQuotas: () => Dispatcher.BeginInvoke(() => _ = RunAutoRefreshCycleAsync("托盘手动触发", notifyToast: true)),
             quickSwitchById: async accountId =>
             {
                 if (AppServices.Config?.AiToolSync?.Enabled == true)
@@ -318,9 +302,10 @@ public partial class MainWindow : Window
         // 若自动刷新开关、间隔与 AI-Tool 联动状态均未变化，保持现有定时器不重置
         if (_activeAutoRefreshEnabled == cfg.Enabled
             && _activeAiToolSyncEnabled == aiToolEnabled
-            && (!cfg.Enabled || aiToolEnabled || _activeAutoRefreshIntervalMin == intervalMin))
+            && (!cfg.Enabled || _activeAutoRefreshIntervalMin == intervalMin))
             return;
 
+        bool modeSwitchedToAiTool = aiToolEnabled && _activeAiToolSyncEnabled != true;
         _activeAutoRefreshEnabled = cfg.Enabled;
         _activeAiToolSyncEnabled = aiToolEnabled;
         _activeAutoRefreshIntervalMin = intervalMin;
@@ -332,24 +317,16 @@ public partial class MainWindow : Window
             _autoRefreshTimer = null;
         }
 
-        // 开启 AI-Tool 云端联动后，由 AI-Tool 统一管理账号与配额，暂停本机后台定时刷新以免本机 IP 与服务端代理池撞车
-        if (aiToolEnabled)
-        {
-            _nextAutoRefreshAt = null;
-            UpdateAutoRefreshStatus("已由 AI-Tool 托管配额（本机定时刷新已暂停）");
-            return;
-        }
-
         if (!cfg.Enabled)
         {
             _nextAutoRefreshAt = null;
-            UpdateAutoRefreshStatus("自动刷新已关闭");
+            UpdateAutoRefreshStatus(aiToolEnabled ? "AI-Tool 云端自动刷额已关闭" : "自动刷新已关闭");
             return;
         }
 
         var interval = TimeSpan.FromMinutes(intervalMin);
         _nextAutoRefreshAt = DateTimeOffset.Now.Add(interval);
-        UpdateAutoRefreshStatus(FormatIdleAutoRefreshStatus(intervalMin));
+        UpdateAutoRefreshStatus(FormatIdleAutoRefreshStatus(intervalMin, aiToolEnabled));
 
         var ct = _lifetimeCts.Token;
         _autoRefreshTimer = new System.Timers.Timer(interval);
@@ -361,17 +338,19 @@ public partial class MainWindow : Window
         };
         _autoRefreshTimer.Start();
 
-        // 启动后 3 秒智能补刷：若存在活跃账号的配额缺失或距上次观测已超过刷新间隔，自动刷新一次（避免刚打开软件苦等 30 分钟）
-        if (!_startupRefreshScheduled)
+        // 启动后 2.5 秒智能补刷：
+        // - 本地模式：若存在过期配额则自动补刷；
+        // - AI-Tool 模式：自动经 AI-Tool 服务端拉取并刷新云端 Antigravity / Codex 额度（不从本机 IP 直连 Google/OpenAI）。
+        if (!_startupRefreshScheduled || modeSwitchedToAiTool)
         {
             _startupRefreshScheduled = true;
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    await Task.Delay(3000, ct);
+                    await Task.Delay(2500, ct);
                     if (ct.IsCancellationRequested || _preparedForExit) return;
-                    if (!ShouldRunStartupStaleRefresh(intervalMin)) return;
+                    if (!aiToolEnabled && !ShouldRunStartupStaleRefresh(intervalMin)) return;
                     await Dispatcher.InvokeAsync(() => _ = RunAutoRefreshCycleAsync("启动自动补刷", notifyToast: false));
                 }
                 catch (OperationCanceledException) { /* 正常退出 */ }
@@ -401,12 +380,21 @@ public partial class MainWindow : Window
     {
         var ct = _lifetimeCts.Token;
         if (ct.IsCancellationRequested || _preparedForExit) return;
-        if (AppServices.Config.AiToolSync?.Enabled == true) return;
-        UpdateAutoRefreshStatus("正在后台自动刷新配额…");
+        bool aiToolEnabled = AppServices.Config.AiToolSync?.Enabled == true;
+        UpdateAutoRefreshStatus(aiToolEnabled ? "正在经 AI-Tool 服务端刷新云端额度…" : "正在后台自动刷新配额…");
         try
         {
-            AppLog.Info($"开始{reason}全量配额");
-            var (ok, fail) = await _vm.Accounts.RefreshAllSilentlyAsync(ct);
+            int ok, fail;
+            if (aiToolEnabled)
+            {
+                AppLog.Info($"开始{reason} AI-Tool 云端全量额度（Antigravity + Codex）");
+                (ok, fail) = await _vm.Accounts.RefreshAiToolQuotasSilentlyAsync(forceAll: notifyToast, ct);
+            }
+            else
+            {
+                AppLog.Info($"开始{reason}全量配额");
+                (ok, fail) = await _vm.Accounts.RefreshAllSilentlyAsync(ct);
+            }
             if (ct.IsCancellationRequested || _preparedForExit) return;
             await _vm.Dashboard.RefreshAsync();
             RefreshTrayAccounts();
@@ -415,12 +403,19 @@ public partial class MainWindow : Window
             _nextAutoRefreshAt = AppServices.Config.AutoRefresh.Enabled
                 ? _lastAutoRefreshAt.Value.AddMinutes(intervalMin) : null;
             UpdateAutoRefreshStatus(AppServices.Config.AutoRefresh.Enabled
-                ? FormatIdleAutoRefreshStatus(intervalMin) : "自动刷新已关闭");
+                ? FormatIdleAutoRefreshStatus(intervalMin, aiToolEnabled)
+                : (aiToolEnabled ? "AI-Tool 云端自动刷额已关闭" : "自动刷新已关闭"));
             if (ok + fail > 0)
             {
                 AppLog.Info($"{reason}完成：成功 {ok}，失败 {fail}");
                 if (notifyToast)
-                    ShowToast(fail == 0 ? $"配额刷新完成（成功 {ok}）" : $"配额刷新完成：成功 {ok}，失败 {fail}");
+                    ShowToast(fail == 0
+                        ? (aiToolEnabled ? $"AI-Tool 云端额度刷新完成（更新 {ok} 个账号）" : $"配额刷新完成（成功 {ok}）")
+                        : $"配额刷新完成：成功 {ok}，失败 {fail}");
+            }
+            else if (notifyToast && aiToolEnabled)
+            {
+                ShowToast("已从 AI-Tool 同步最新云端账号与额度");
             }
         }
         catch (OperationCanceledException) { /* 退出中止 */ }
@@ -429,15 +424,18 @@ public partial class MainWindow : Window
             AppLog.Warn($"{reason}异常：{ex.Message}");
             var intervalMin = Math.Clamp(AppServices.Config.AutoRefresh.IntervalMinutes, 1, 1440);
             UpdateAutoRefreshStatus(AppServices.Config.AutoRefresh.Enabled
-                ? FormatIdleAutoRefreshStatus(intervalMin) : "自动刷新已关闭");
+                ? FormatIdleAutoRefreshStatus(intervalMin, aiToolEnabled)
+                : (aiToolEnabled ? "AI-Tool 云端自动刷额已关闭" : "自动刷新已关闭"));
         }
     }
 
-    private string FormatIdleAutoRefreshStatus(int intervalMin)
+    private string FormatIdleAutoRefreshStatus(int intervalMin, bool aiToolEnabled)
     {
         var lastPart = _lastAutoRefreshAt.HasValue ? $" · 上次 {_lastAutoRefreshAt.Value:HH:mm}" : "";
         var nextPart = _nextAutoRefreshAt.HasValue ? $" · 下次 {_nextAutoRefreshAt.Value:HH:mm}" : "";
-        return $"自动刷新：每 {intervalMin} 分钟{lastPart}{nextPart}";
+        return aiToolEnabled
+            ? $"AI-Tool 自动刷额：每 {intervalMin} 分钟{lastPart}{nextPart}"
+            : $"自动刷新：每 {intervalMin} 分钟{lastPart}{nextPart}";
     }
 
     private void UpdateAutoRefreshStatus(string text)

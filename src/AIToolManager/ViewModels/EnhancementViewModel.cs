@@ -172,6 +172,7 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         Features.Add(new FeatureToggleVm("overviewQuota", "Gemini 限额进度条", "在输入框底栏直接显示 Gemini 5H 与周限额进度条（悬停看重置倒计时，点击立即刷新）"));
         Features.Add(new FeatureToggleVm("composerWorkingBeam", "工作时 360° 流光边框", "模型生成期间在输入框完整外边框呈现 360° 流动光效"));
         Features.Add(new FeatureToggleVm("contextRing", "上下文占用圆环", "在输入框底栏显示当前上下文窗口占用百分比"));
+        Features.Add(new FeatureToggleVm("uiLocalization", "界面脚本汉化（可选）", "补充翻译 Antigravity 未汉化的英文文案；官方客户端已支持中文，关闭后完全保留官方原生界面"));
         foreach (var feature in Features) feature.Toggled += OnFeatureToggled;
 
         AppServices.EnhancementSettingsChanged += OnSettingsChanged;
@@ -397,6 +398,7 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         "messageEdit" => settings.MessageEdit,
         "composerQuotaHalo" => settings.ComposerQuotaHalo,
         "composerWorkingBeam" => settings.ComposerWorkingBeam,
+        "uiLocalization" => settings.UiLocalization,
         "overviewQuota" => settings.OverviewQuota,
         "titlebarQuickPanel" => settings.TitlebarQuickPanel,
         "compact" => settings.Compact,

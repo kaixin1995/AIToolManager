@@ -47,7 +47,7 @@ public class InjectionBundleTests
         }
         foreach (var name in new[] { "dashboard.mjs", "cache.mjs", "account-helpers.mjs", "zh-tw.mjs" })
             Assert.DoesNotContain("export function", InjectionBundle.GetSource(name));
-        Assert.Equal("2.18.0", InjectionBundle.Version);
+        Assert.Equal("2.19.0", InjectionBundle.Version);
         Assert.Contains("__agyResolveNativeBindings", InjectionBundle.GetSource("native-bindings.js"));
         Assert.DoesNotContain("native-panels.js", InjectionBundle.FileNames);
         Assert.DoesNotContain("calendar-vendor.js", InjectionBundle.FileNames);
@@ -125,14 +125,14 @@ public class InjectionBundleTests
     public void SwarmSource_localizes_only_swarm_iframes()
     {
         string source = InjectionBundle.SwarmI18nSource(true, "zh-TW");
-        Assert.StartsWith("if(/^plugin:\\/\\/swarm--swarm_board-/i.test(location.href)){\nglobalThis.__agyInitialSettings={\"enabled\":true,\"language\":\"zh-TW\"};\n(()=>{", source);
+        Assert.StartsWith("if(/^plugin:\\/\\/swarm--swarm_board-/i.test(location.href)){\nglobalThis.__agyInitialSettings={\"enabled\":true,\"uiLocalization\":true,\"language\":\"zh-TW\"};\n(()=>{", source);
         Assert.Contains("\nglobalThis.__agyToZhTw=toZhTw;})();\n", source);
-        Assert.Contains("\nglobalThis.__agyLocalization?.apply(\"zh-TW\",false);\n}", source);
+        Assert.Contains("\nglobalThis.__agyLocalization?.apply(\"zh-TW\",false,true);\n}", source);
         Assert.DoesNotContain("__agyResolveNativeBindings", source);
 
         string english = InjectionBundle.SwarmI18nSource(false, "zh-CN");
-        Assert.Contains("{\"enabled\":false,\"language\":\"zh-CN\"}", english);
-        Assert.Contains("globalThis.__agyLocalization?.apply(\"en\",false);", english);
+        Assert.Contains("{\"enabled\":false,\"uiLocalization\":false,\"language\":\"zh-CN\"}", english);
+        Assert.Contains("globalThis.__agyLocalization?.apply(\"en\",false,false);", english);
     }
 
     [Fact]
@@ -182,7 +182,7 @@ public class InjectionBundleTests
             string bundle = InjectionBundle.NativeSource(
                 "http://127.0.0.1:4321",
                 Array.Empty<string>(),
-                """{"enabled":true,"language":"zh-CN"}""",
+                """{"enabled":true,"uiLocalization":true,"language":"zh-CN"}""",
                 """{"name":"Sandbox"}""");
             File.WriteAllText(bundleFile, bundle, new System.Text.UTF8Encoding(false));
 
@@ -289,7 +289,7 @@ public class InjectionBundleTests
             string bundle = InjectionBundle.NativeSource(
                 "http://127.0.0.1:4321",
                 Array.Empty<string>(),
-                """{"enabled":true,"language":"zh-CN","contextRing":true,"speedStats":true,"overviewQuota":true,"composerWorkingBeam":true,"composerWorkingBeamPalette":"gemini"}""",
+                """{"enabled":true,"uiLocalization":true,"language":"zh-CN","contextRing":true,"speedStats":true,"overviewQuota":true,"composerWorkingBeam":true,"composerWorkingBeamPalette":"gemini"}""",
                 """{"name":"FullSmoke"}""");
             File.WriteAllText(bundleFile, bundle, new System.Text.UTF8Encoding(false));
 
@@ -476,7 +476,7 @@ public class InjectionBundleTests
                     const req = JSON.parse(raw);
                     hostCalls.push(req.method);
                     if (req.method === 'settings.get') {
-                      sandbox.__agyPowertoolsReceive(req.id, { enabled: true, language: 'zh-CN', contextRing: true, speedStats: true, overviewQuota: true, composerWorkingBeam: true, composerWorkingBeamPalette: 'gemini' });
+                      sandbox.__agyPowertoolsReceive(req.id, { enabled: true, uiLocalization: true, language: 'zh-CN', contextRing: true, speedStats: true, overviewQuota: true, composerWorkingBeam: true, composerWorkingBeamPalette: 'gemini' });
                     } else if (req.method === 'state') {
                       sandbox.__agyPowertoolsReceive(req.id, { conversationId: req.conversationId, contextWindow: { usedPercent: 32, categories: [] }, telemetry: { tps: 55 }, turns: [], requests: [], errors: [] });
                     } else if (req.method === 'quota.observe') {
@@ -492,8 +492,8 @@ public class InjectionBundleTests
 
                 assert.strictEqual(sandbox.__agyCompatibilityError, undefined, '零混淆符号下不应产生兼容性错误');
                 assert.strictEqual(textNode.nodeValue, '新建会话', '前置汉化层必须正常工作');
-                assert.strictEqual(sandbox.__agyNativeAdapter.version, '2.18.0');
-                assert.strictEqual(sandbox.__agyPowertools.version, '2.18.0');
+                assert.strictEqual(sandbox.__agyNativeAdapter.version, '2.19.0');
+                assert.strictEqual(sandbox.__agyPowertools.version, '2.19.0');
                 assert.strictEqual(sandbox.__agyPowertools.status.healthy, true, '页面状态必须报告 healthy=true');
                 assert.ok(renderedRoots >= 2, `应至少挂载底栏与流光 2 个 React 根，实际 ${renderedRoots}`);
                 assert.strictEqual(sidebarRow.getAttribute('data-agy-running-conv'), '1', '中文官方边栏下运行中会话必须正确高亮');
@@ -522,6 +522,117 @@ public class InjectionBundleTests
             await Task.WhenAll(stdout, stderr, process.WaitForExitAsync()).WaitAsync(TimeSpan.FromSeconds(30));
             Assert.True(process.ExitCode == 0, $"全链路 Node 沙箱测试失败：{await stderr}");
             Assert.Equal("FULL_SMOKE_OK", (await stdout).Trim());
+        }
+        finally
+        {
+            TestSupport.DeleteDirectory(directory);
+        }
+    }
+
+    /// <summary>
+    /// 验证「界面脚本汉化（可选）」开关：
+    /// 1) 默认 uiLocalization=false 时，不翻译任何官方界面文本、不挂载 MutationObserver（零侵入官方原生中文界面）；
+    /// 2) 运行时开启 apply('zh-CN', false, true) 后立即翻译并启用监听；
+    /// 3) 运行时关闭 apply('en', false, false) 后立即还原原文并断开监听。
+    /// </summary>
+    [Fact]
+    public async Task Runtime_sandbox_proves_optional_ui_localization_toggle_respects_official_ui()
+    {
+        string? node = FindNode();
+        if (node is null) return;
+
+        string directory = TestSupport.NewTempDirectory();
+        try
+        {
+            string bundleFile = Path.Combine(directory, "native-source.js");
+            string bundle = InjectionBundle.NativeSource(
+                "http://127.0.0.1:4321",
+                Array.Empty<string>(),
+                """{"enabled":true,"uiLocalization":false,"language":"zh-CN"}""",
+                """{"name":"OptionalI18n"}""");
+            File.WriteAllText(bundleFile, bundle, new System.Text.UTF8Encoding(false));
+
+            string runnerFile = Path.Combine(directory, "optional-i18n.js");
+            string runner = """
+                const fs = require('fs');
+                const vm = require('vm');
+                const assert = require('assert');
+                const source = fs.readFileSync(process.argv[2], 'utf8');
+
+                const parentEl = { closest: () => null };
+                const textNode = { nodeType: 3, nodeValue: 'New Conversation', parentElement: parentEl, isConnected: true };
+                const body = {
+                  nodeType: 1,
+                  closest: () => null,
+                  getAttribute: () => null,
+                  hasAttribute: () => false,
+                  setAttribute: () => {},
+                  removeAttribute: () => {},
+                  querySelectorAll: () => []
+                };
+                let observeCount = 0;
+                let disconnectCount = 0;
+                const sandbox = {
+                  console,
+                  setTimeout: () => 42,
+                  clearTimeout: () => {},
+                  setInterval: () => 43,
+                  clearInterval: () => {},
+                  location: { origin: 'http://127.0.0.1:4321', pathname: '/' },
+                  NodeFilter: { SHOW_TEXT: 4 },
+                  MutationObserver: class {
+                    observe() { observeCount++; }
+                    disconnect() { disconnectCount++; }
+                  },
+                  document: {
+                    readyState: 'complete',
+                    head: {},
+                    body,
+                    createTreeWalker: () => {
+                      let idx = 0;
+                      const list = [textNode];
+                      return { nextNode: () => (idx < list.length ? list[idx++] : null) };
+                    }
+                  }
+                };
+                sandbox.window = sandbox;
+                sandbox.top = sandbox;
+                sandbox.globalThis = sandbox;
+
+                vm.runInNewContext(source, sandbox, { filename: 'native-source.js' });
+
+                assert.ok(sandbox.__agyLocalization, '汉化器对象应已就绪以便随时切换');
+                assert.strictEqual(sandbox.__agyLocalization.enabled, false, 'uiLocalization=false 时汉化器必须处于关闭态');
+                assert.strictEqual(textNode.nodeValue, 'New Conversation', 'uiLocalization=false 时绝不能改写官方原生界面文本');
+                assert.strictEqual(observeCount, 0, 'uiLocalization=false 时不应挂载 DOM MutationObserver');
+
+                sandbox.__agyLocalization.apply('zh-CN', false, true);
+                assert.strictEqual(sandbox.__agyLocalization.enabled, true, '动态开启后 enabled 应为 true');
+                assert.strictEqual(textNode.nodeValue, '新建会话', '动态开启后应立即翻译文本');
+                assert.strictEqual(observeCount, 1, '动态开启后应挂载 MutationObserver');
+
+                sandbox.__agyLocalization.apply('en', false, false);
+                assert.strictEqual(sandbox.__agyLocalization.enabled, false, '动态关闭后 enabled 应为 false');
+                assert.strictEqual(textNode.nodeValue, 'New Conversation', '动态关闭后应立即恢复原文');
+                assert.strictEqual(disconnectCount, 1, '动态关闭后应断开 MutationObserver');
+
+                process.stdout.write('OPTIONAL_I18N_OK');
+                """;
+            File.WriteAllText(runnerFile, runner, new System.Text.UTF8Encoding(false));
+
+            using var process = Process.Start(new ProcessStartInfo(node, $"\"{runnerFile}\" \"{bundleFile}\"")
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,
+            })!;
+            Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+            Task<string> stderr = process.StandardError.ReadToEndAsync();
+            await Task.WhenAll(stdout, stderr, process.WaitForExitAsync()).WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.True(process.ExitCode == 0, $"可选汉化 Node 沙箱测试失败：{await stderr}");
+            Assert.Equal("OPTIONAL_I18N_OK", (await stdout).Trim());
         }
         finally
         {

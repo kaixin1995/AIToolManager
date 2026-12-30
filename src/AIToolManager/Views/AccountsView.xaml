@@ -148,21 +148,20 @@
             </StackPanel>
         </Grid>
 
-        <!-- 自动刷新频率快捷控制条 -->
-        <Border Grid.Row="1" Style="{DynamicResource CardInset}" Padding="11,6" Margin="0,0,0,10"
-                Visibility="{Binding IsAntigravityTab, Converter={StaticResource BoolToVisibility}}">
+        <!-- 自动刷新频率快捷控制条（本地模式与 AI-Tool 云端联动模式共用：AI-Tool 模式下仅经服务端刷新，绝不本机直连） -->
+        <Border Grid.Row="1" Style="{DynamicResource CardInset}" Padding="11,6" Margin="0,0,0,10">
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Ellipse Width="6" Height="6" Fill="{DynamicResource Brush.Primary}" Margin="0,0,7,0" VerticalAlignment="Center"/>
-                    <TextBlock Text="{Binding AutoRefreshStatusText}" Style="{DynamicResource TextMuted}"
-                               Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
-                </StackPanel>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <DockPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                    <Ellipse DockPanel.Dock="Left" Width="6" Height="6" Fill="{DynamicResource Brush.Primary}" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding AutoRefreshStatusText}" ToolTip="{Binding AutoRefreshStatusText}"
+                               Style="{DynamicResource TextMuted}" Foreground="{DynamicResource Brush.ContentSub}"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                </DockPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="自动刷新频率：" Style="{DynamicResource TextMuted}" FontSize="11"
                                VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <Border Background="{DynamicResource Brush.Base}" BorderBrush="{DynamicResource Brush.Border}"
@@ -171,6 +170,9 @@
                             <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="关闭" Padding="8,3" FontSize="11"
                                          IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=0, Mode=OneWay}"
                                          Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="0"/>
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="2 分钟" Padding="8,3" FontSize="11"
+                                         IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=2, Mode=OneWay}"
+                                         Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="2"/>
                             <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctAutoRefresh" Content="3 分钟" Padding="8,3" FontSize="11"
                                          IsChecked="{Binding AutoRefreshPresetKey, Converter={StaticResource StrEq}, ConverterParameter=3, Mode=OneWay}"
                                          Command="{Binding SetAutoRefreshIntervalCommand}" CommandParameter="3"/>

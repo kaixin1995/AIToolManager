@@ -15,6 +15,7 @@ public class TokenData
     public string OauthClientKey { get; set; } = "antigravity_personal";
     public bool IsGcpTos { get; set; }
     public string? IdToken { get; set; }
+    public string? Scope { get; set; }
 }
 
 public class QuotaBucket
@@ -124,6 +125,7 @@ public class Account
             OauthClientKey = Token.OauthClientKey,
             IsGcpTos = Token.IsGcpTos,
             IdToken = Token.IdToken,
+            Scope = Token.Scope,
         },
         DeviceProfile = DeviceProfile is null ? null : DeviceProfile with { },
         QuotaGroups = QuotaGroups.Select(g => new QuotaGroup

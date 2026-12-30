@@ -73,7 +73,7 @@ public class RpcDispatcherTests : IDisposable
             Assert.IsType<JsonArray>(turn!["toolCalls"]);
             Assert.IsType<JsonArray>(turn["toolGroups"]);
         }
-        Assert.Equal(45, state["settings"]!.AsObject().Count);
+        Assert.Equal(46, state["settings"]!.AsObject().Count);
     }
 
     [Fact]
@@ -263,13 +263,13 @@ public class RpcDispatcherTests : IDisposable
     public async Task Settings_round_trip_and_notify_the_host_application()
     {
         JsonObject current = (await Handle("settings.get"))!;
-        Assert.Equal(45, current.Count);
+        Assert.Equal(46, current.Count);
 
         var changed = new List<EnhancementSettings>();
         _rpc.SettingsChangedFromPage += changed.Add;
         JsonObject next = (await Handle("settings.set", ("settings", """{"language":"zh-TW","contextLimit":500000,"userBubbleColor":"#aabbcc"}""")))!;
 
-        Assert.Equal(45, next.Count);
+        Assert.Equal(46, next.Count);
         Assert.Equal("zh-TW", next["language"]!.GetValue<string>());
         Assert.Equal(500000, D(next["contextLimit"]));
         Assert.Equal("#AABBCC", next["userBubbleColor"]!.GetValue<string>());
@@ -475,7 +475,7 @@ public class RpcDispatcherTests : IDisposable
         JsonObject current = (await Handle("settings.get"))!;
         Assert.False(current["multiAccount"]!.GetValue<bool>());
         Assert.False(current["autoSwitchAccount"]!.GetValue<bool>());
-        Assert.Equal(45, current.Count);
+        Assert.Equal(46, current.Count);
         JsonObject stateSettings = (await Handle("state", ("conversationId", "\"conv-1\"")))!["settings"]!.AsObject();
         Assert.False(stateSettings["multiAccount"]!.GetValue<bool>());
         Assert.False(stateSettings["autoSwitchAccount"]!.GetValue<bool>());

@@ -33,7 +33,7 @@ public static class InjectionBundle
     /// 内嵌脚本版本。必须与 native-client.js / native-ui.js 开头写死的 version 字面量相同，
     /// 否则页面永远不会报告 healthy，宿主会不停重注入。更新脚本后由测试提醒同步此值。
     /// </summary>
-    public const string Version = "2.18.0";
+    public const string Version = "2.19.0";
 
     /// <summary>注入脚本通过解构参数接收的可选绑定别名（核心功能已零混淆符号硬依赖，仅保留 React 引用 B）。</summary>
     private static readonly string[] Aliases = { "B" };
@@ -164,7 +164,7 @@ public static class InjectionBundle
         return sb.ToString();
     }
 
-    /// <summary>注入到 Swarm 看板 iframe 的脚本（只做繁体化），对应上游 swarmI18nSource(settings)。</summary>
+    /// <summary>注入到 Swarm 看板 iframe 的脚本（仅在启用界面脚本汉化时生效）。</summary>
     public static string SwarmI18nSource(bool enabled, string language) =>
         SwarmI18nSource(enabled, language, overrideDirectory: null);
 
@@ -172,13 +172,14 @@ public static class InjectionBundle
     public static string SwarmI18nSource(bool enabled, string language, string? overrideDirectory)
     {
         var sources = ResolveBundle(overrideDirectory).Sources;
-        string initialJson = "{\"enabled\":" + (enabled ? "true" : "false") + ",\"language\":" + Quote(language) + "}";
+        string enabledLiteral = enabled ? "true" : "false";
+        string initialJson = "{\"enabled\":" + enabledLiteral + ",\"uiLocalization\":" + enabledLiteral + ",\"language\":" + Quote(language) + "}";
         string applyJson = Quote(enabled ? language : "en");
         return "if(/^plugin:\\/\\/swarm--swarm_board-/i.test(location.href)){\n"
             + "globalThis.__agyInitialSettings=" + initialJson + ";\n"
             + "(()=>{" + sources["zh-tw.mjs"] + "\nglobalThis.__agyToZhTw=toZhTw;})();\n"
             + sources["native-i18n.js"]
-            + "\nglobalThis.__agyLocalization?.apply(" + applyJson + ",false);\n}";
+            + "\nglobalThis.__agyLocalization?.apply(" + applyJson + ",false," + enabledLiteral + ");\n}";
     }
 
     /// <summary>内嵌脚本里写死的 version 字面量（用于测试提醒同步 <see cref="Version"/>）。</summary>

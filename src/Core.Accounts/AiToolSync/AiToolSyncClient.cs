@@ -166,6 +166,7 @@ public sealed class SyncGoogleLeaseDto
     [JsonPropertyName("linkedSiteId")] public string LinkedSiteId { get; set; } = "";
     [JsonPropertyName("accessToken")] public string AccessToken { get; set; } = "";
     [JsonPropertyName("refreshToken")] public string RefreshToken { get; set; } = "";
+    [JsonPropertyName("scope")] public string? Scope { get; set; }
     [JsonPropertyName("tokenExpiresAt")] public string? TokenExpiresAt { get; set; }
     [JsonPropertyName("lastRefreshAt")] public string? LastRefreshAt { get; set; }
     [JsonPropertyName("refreshed")] public bool Refreshed { get; set; }

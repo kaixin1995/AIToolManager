@@ -14,7 +14,7 @@ public class EnhancementSettingsTests
         "composerWorkingBeamPalette", "subagentTelemetry", "keepTurnOutline", "keepOverviewOpen", "taskbarBadge", "macAutoRelaunch",
         "autoCheckUpdates", "autoInstallUpdates", "multiAccount", "accountSwitcher", "accountViewMode", "accountQuotaWindow",
         "autoSwitchAccount", "proxyEnabled", "proxyUrl", "proxyBypass", "proxyForceHttp1", "stageUpdates", "efficientIO",
-        "language", "overviewRange", "pricingMode", "contextLimit", "sidebarProjectLimit",
+        "language", "uiLocalization", "overviewRange", "pricingMode", "contextLimit", "sidebarProjectLimit",
     };
 
     private static JsonElement Value(EnhancementSettings settings, string key) =>
@@ -23,7 +23,7 @@ public class EnhancementSettingsTests
     [Fact]
     public void Keys_match_upstream_names_and_order()
     {
-        Assert.Equal(45, UpstreamKeys.Length);
+        Assert.Equal(46, UpstreamKeys.Length);
         Assert.Equal(UpstreamKeys, EnhancementSettings.Keys);
     }
 
@@ -33,7 +33,7 @@ public class EnhancementSettingsTests
         var settings = new EnhancementSettings();
         using var document = JsonDocument.Parse(settings.ToJson());
         var root = document.RootElement;
-        Assert.Equal(45, root.EnumerateObject().Count());
+        Assert.Equal(46, root.EnumerateObject().Count());
         // 核心保留项默认开启
         Assert.True(Value(settings, "enabled").GetBoolean());
         Assert.True(Value(settings, "contextRing").GetBoolean());
@@ -41,6 +41,7 @@ public class EnhancementSettingsTests
         Assert.True(Value(settings, "overviewQuota").GetBoolean());
         Assert.True(Value(settings, "composerWorkingBeam").GetBoolean());
         Assert.Equal("zh-CN", Value(settings, "language").GetString());
+        Assert.False(Value(settings, "uiLocalization").GetBoolean());
         Assert.Equal("gemini", Value(settings, "composerWorkingBeamPalette").GetString());
 
         // 已做减法的冗余功能默认全部关闭
@@ -115,9 +116,10 @@ public class EnhancementSettingsTests
         Assert.True(Set(store, """{"sidebarProjectLimit":-1}"""));
         Assert.Equal(-1, Value(store.Get(), "sidebarProjectLimit").GetInt32());
 
-        Assert.True(Set(store, """{"language":"en","contextLimit":1000000}"""));
+        Assert.True(Set(store, """{"language":"en","uiLocalization":true,"contextLimit":1000000}"""));
         Assert.Equal(1000000, Value(store.Get(), "contextLimit").GetInt32());
         Assert.Equal("en", Value(store.Get(), "language").GetString());
+        Assert.True(Value(store.Get(), "uiLocalization").GetBoolean());
 
         Assert.True(Set(store, """{"overviewRange":"24h","pricingMode":"promo","enabled":false}"""));
         Assert.Equal("24h", Value(store.Get(), "overviewRange").GetString());
@@ -145,7 +147,7 @@ public class EnhancementSettingsTests
             """{"language":"invalid"}""", """{"overviewRange":"custom"}""", """{"pricingMode":"batch"}""", """{"pricingMode":true}""",
             """{"accountViewMode":"grid"}""", """{"accountQuotaWindow":"1h"}""",
             """{"proxyUrl":"ftp://127.0.0.1:21"}""", """{"proxyUrl":"http://127.0.0.1:7897;calc"}""",
-            """{"proxyBypass":"localhost\"bad"}""", """{"contextLimit":999999}""", """{"enabled":1}""",
+            """{"proxyBypass":"localhost\"bad"}""", """{"contextLimit":999999}""", """{"enabled":1}""", """{"uiLocalization":"yes"}""",
         };
 
         foreach (string patch in invalid)

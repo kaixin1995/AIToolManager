@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 namespace Core.Enhancement.Settings;
 
 /// <summary>
-/// 增强功能设置。45 个键与注入脚本（上游 lib/settings.mjs 的 DEFAULT_SETTINGS）同名同类型、同顺序；
+/// 增强功能设置。46 个键（上游 lib/settings.mjs DEFAULT_SETTINGS 45 键 + 可选界面汉化开关 uiLocalization）；
 /// 页面会用 settings.get / settings.set 的回复整体替换自己的选项，所以发出去的必须是完整对象。
 /// 与上游默认值不同的只有三处：composerQuotaHalo、composerWorkingBeam 默认开，autoCheckUpdates 默认关。
 /// </summary>
@@ -76,6 +76,7 @@ public sealed class EnhancementSettings
     public bool StageUpdates { get; set; }
     public bool EfficientIO { get; set; }
     public string Language { get; set; } = "zh-CN";
+    public bool UiLocalization { get; set; }
     public string OverviewRange { get; set; } = "weeklyQuota";
     public string PricingMode { get; set; } = "standard";
     public int ContextLimit { get; set; }
@@ -96,7 +97,7 @@ public sealed class EnhancementSettings
         AutoInstallUpdates = AutoInstallUpdates, MultiAccount = MultiAccount, AccountSwitcher = AccountSwitcher,
         AccountViewMode = AccountViewMode, AccountQuotaWindow = AccountQuotaWindow, AutoSwitchAccount = AutoSwitchAccount,
         ProxyEnabled = ProxyEnabled, ProxyUrl = ProxyUrl, ProxyBypass = ProxyBypass, ProxyForceHttp1 = ProxyForceHttp1,
-        StageUpdates = StageUpdates, EfficientIO = EfficientIO, Language = Language, OverviewRange = OverviewRange,
+        StageUpdates = StageUpdates, EfficientIO = EfficientIO, Language = Language, UiLocalization = UiLocalization, OverviewRange = OverviewRange,
         PricingMode = PricingMode, ContextLimit = ContextLimit, SidebarProjectLimit = SidebarProjectLimit,
     };
 

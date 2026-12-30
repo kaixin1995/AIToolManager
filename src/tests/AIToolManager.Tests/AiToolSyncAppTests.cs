@@ -193,10 +193,14 @@ public class AiToolSyncAppTests
             """);
 
         int quotaRefreshCalls = 0;
+        var googleQuotaRefreshIds = new List<string>();
+        var codexQuotaRefreshIds = new List<string>();
         var uploadedUsageKeys = new List<string>();
         using var server = StartMockAiToolServer(
             expectedTokens: new Dictionary<string, (string, string)> { [token] = ("cli-e2e", "E2E Host") },
             onQuotaRefresh: () => quotaRefreshCalls++,
+            onCodexQuotaRefresh: id => codexQuotaRefreshIds.Add(id),
+            onGoogleQuotaRefresh: id => googleQuotaRefreshIds.Add(id),
             onUsageUpload: keys => uploadedUsageKeys.AddRange(keys));
 
         // 验证隐私红线：默认配置绝不能预置任何私人域名
@@ -204,6 +208,8 @@ public class AiToolSyncAppTests
         Assert.Equal("", new AiToolSyncConfig().BaseUrl);
 
         var origSync = SnapshotSyncConfig(AppServices.Config.AiToolSync);
+        bool origAutoRefreshEnabled = AppServices.Config.AutoRefresh.Enabled;
+        int origAutoRefreshInterval = AppServices.Config.AutoRefresh.IntervalMinutes;
         try
         {
             AppServices.Config.AiToolSync = new AiToolSyncConfig
@@ -332,7 +338,27 @@ public class AiToolSyncAppTests
             Assert.Contains("累计 1 条", accountsVm.Codex.UsageSyncSummaryText);
             Assert.Contains("待传 0 条", accountsVm.GoogleCloud.UsageSyncSummaryText);
 
-            // 验证开启 AI-Tool 后仪表盘绝不走本地直刷或本地直切，防止本机 IP 与 AI-Tool 代理池撞车
+            // 验证开启 AI-Tool 后自动刷额支持 2/3 分钟档位，且后台自动刷额仅通过 AI-Tool 服务端刷新（不直连 Google/OpenAI）
+            googleQuotaRefreshIds.Clear();
+            codexQuotaRefreshIds.Clear();
+            var (refreshedCloud, failedCloud) = await accountsVm.RefreshAiToolQuotasSilentlyAsync(forceAll: true);
+            Assert.Equal(0, failedCloud);
+            // 仅刷新健康/可刷账号：Google 1 个（跳过上游封禁账号），Codex 3 个（跳过 requiresReauth 账号）
+            Assert.Equal(new[] { "google-ok" }, googleQuotaRefreshIds);
+            Assert.Contains("codex-ok", codexQuotaRefreshIds);
+            Assert.Contains("codex-cool", codexQuotaRefreshIds);
+            Assert.Contains("codex-disabled", codexQuotaRefreshIds);
+            Assert.DoesNotContain("codex-reauth", codexQuotaRefreshIds);
+            Assert.Equal(4, refreshedCloud);
+            Assert.Contains("自动刷额于", accountsVm.GoogleCloud.StatusBannerText);
+            Assert.Contains("自动刷额于", accountsVm.Codex.StatusBannerText);
+
+            AppTestHost.RunOnUi(() => accountsVm.SetAutoRefreshInterval("2"));
+            Assert.Equal("2", accountsVm.AutoRefreshPresetKey);
+            Assert.True(AppServices.Config.AutoRefresh.Enabled);
+            Assert.Equal(2, AppServices.Config.AutoRefresh.IntervalMinutes);
+
+            // 验证开启 AI-Tool 后仪表盘同样支持 2/3 分钟刷额档位，但绝不走本地直刷或本地直切，防止本机 IP 与 AI-Tool 代理池撞车
             var dashVm = AppTestHost.RunOnUi(() => new DashboardViewModel());
             try
             {
@@ -345,6 +371,10 @@ public class AiToolSyncAppTests
                 AppTestHost.RunOnUi(dashVm.SyncAutoRefreshPresetFromConfig);
                 Assert.True(dashVm.IsAiToolSyncEnabled);
                 Assert.False(dashVm.IsLocalStandaloneMode);
+                Assert.Equal("2", dashVm.AutoRefreshPresetKey);
+                AppTestHost.RunOnUi(() => dashVm.SetAutoRefreshInterval("3"));
+                Assert.Equal("3", dashVm.AutoRefreshPresetKey);
+                Assert.Equal(3, AppServices.Config.AutoRefresh.IntervalMinutes);
                 await dashVm.RefreshAllQuotasAsync();
                 Assert.False(localRefreshCalled);
                 Assert.True(cloudRefreshCalled);
@@ -372,6 +402,8 @@ public class AiToolSyncAppTests
         finally
         {
             AppServices.Config.AiToolSync = origSync;
+            AppServices.Config.AutoRefresh.Enabled = origAutoRefreshEnabled;
+            AppServices.Config.AutoRefresh.IntervalMinutes = origAutoRefreshInterval;
             AppServices.SaveConfig();
         }
     }
@@ -571,6 +603,7 @@ public class AiToolSyncAppTests
 
                         // 2. AccountsView -> Codex Tab（开启 AI-Tool 互斥模式：卡片态、空态、搜索无匹配态）
                         main.Navigate("accounts");
+                        main.Accounts.AutoRefreshStatusText = "AI-Tool 自动刷额：每 3 分钟 · 上次 11:25:00 · 下次 11:28:00";
                         main.Accounts.IsAiToolSyncEnabled = true;
                         main.Accounts.ActiveProviderTab = "codex";
                         main.Accounts.Codex.IsConnected = true;
@@ -764,6 +797,8 @@ public class AiToolSyncAppTests
         Dictionary<string, (string ClientId, string ClientName)> expectedTokens,
         Action<string, string?, string>? onRequest = null,
         Action? onQuotaRefresh = null,
+        Action<string>? onCodexQuotaRefresh = null,
+        Action<string>? onGoogleQuotaRefresh = null,
         Action<IReadOnlyList<string>>? onUsageUpload = null)
     {
         var tcp = new TcpListener(IPAddress.Loopback, 0);
@@ -850,12 +885,53 @@ public class AiToolSyncAppTests
                             {"success":true,"data":{"id":"codex-ok","displayName":"alpha@example.com","email":"alpha@example.com","accountId":"ws-alpha-001","planType":"pro","linkedSiteId":"site-alpha","accessToken":"at-e2e-ok","refreshToken":"rt-e2e-ok","idToken":"id-e2e-ok","refreshed":false}}
                             """);
                     }
-                    else if (ctx.Request.HttpMethod == "POST" && pathAndQuery == "/sync/v1/codex/accounts/codex-ok/refresh-quota")
+                    else if (ctx.Request.HttpMethod == "POST"
+                        && pathAndQuery.StartsWith("/sync/v1/codex/accounts/", StringComparison.Ordinal)
+                        && pathAndQuery.EndsWith("/refresh-quota", StringComparison.Ordinal))
                     {
+                        string acctId = pathAndQuery["/sync/v1/codex/accounts/".Length..^"/refresh-quota".Length];
                         onQuotaRefresh?.Invoke();
+                        onCodexQuotaRefresh?.Invoke(acctId);
+                        await WriteJsonAsync(ctx.Response, 200, JsonSerializer.Serialize(new
+                        {
+                            success = true,
+                            data = new
+                            {
+                                accountId = acctId,
+                                planType = "pro",
+                                fiveHourUsedPercent = 20.0,
+                                weeklyUsedPercent = 38.0,
+                                windows = new[] { new { id = "five-hour", resetLabel = "3h 05m" } },
+                                checkedAt = "2026-12-29T07:01:00Z",
+                            },
+                        }));
+                    }
+                    else if (ctx.Request.HttpMethod == "GET" && pathAndQuery == "/sync/v1/google/accounts")
+                    {
                         await WriteJsonAsync(ctx.Response, 200, """
-                            {"success":true,"data":{"accountId":"codex-ok","planType":"pro","fiveHourUsedPercent":20.0,"weeklyUsedPercent":38.0,"windows":[{"id":"five-hour","resetLabel":"3h 05m"}],"checkedAt":"2026-12-29T07:01:00Z"}}
+                            {"success":true,"data":{"accounts":[
+                                {"id":"google-ok","displayName":"AGY-Alpha","email":"agy-alpha@example.com","accountKind":"Antigravity","subscriptionTier":"pro","linkedSiteId":"site-g1","isEnabled":false,"requiresReauth":false,"disabledByUpstream":false,"hasDeviceProfile":true,"deviceProfileFingerprint":"11112222","windows":[{"id":"gemini-5h","label":"Gemini 5H","usedPercent":10,"resetLabel":"4h 10m"}]},
+                                {"id":"google-banned","displayName":"AGY-Banned","email":"agy-banned@example.com","accountKind":"Antigravity","subscriptionTier":"free","linkedSiteId":"site-g2","isEnabled":false,"requiresReauth":false,"disabledByUpstream":true,"hasDeviceProfile":true,"deviceProfileFingerprint":"deadbeef"}
+                            ]}}
                             """);
+                    }
+                    else if (ctx.Request.HttpMethod == "POST"
+                        && pathAndQuery.StartsWith("/sync/v1/google/accounts/", StringComparison.Ordinal)
+                        && pathAndQuery.EndsWith("/refresh-quota", StringComparison.Ordinal))
+                    {
+                        string acctId = pathAndQuery["/sync/v1/google/accounts/".Length..^"/refresh-quota".Length];
+                        onGoogleQuotaRefresh?.Invoke(acctId);
+                        await WriteJsonAsync(ctx.Response, 200, JsonSerializer.Serialize(new
+                        {
+                            success = true,
+                            data = new
+                            {
+                                accountId = acctId,
+                                planType = "pro",
+                                windows = new[] { new { id = "gemini-5h", label = "Gemini 5H", usedPercent = 12, resetLabel = "4h 05m" } },
+                                checkedAt = "2026-12-29T07:01:00Z",
+                            },
+                        }));
                     }
                     else if (ctx.Request.HttpMethod == "POST" && pathAndQuery == "/sync/v1/codex/usage-logs")
                     {

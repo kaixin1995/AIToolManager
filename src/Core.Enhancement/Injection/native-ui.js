@@ -1,5 +1,5 @@
 (() => {
-  const version = '2.18.0';
+  const version = '2.19.0';
   if (globalThis.__agyPowertools?.version === version && !globalThis.__agyPowertools?.booting) return;
   if (globalThis.__agyPowertools) {
     if (globalThis.__agyPowertools.booting) delete globalThis.__agyPowertools;
@@ -31,6 +31,7 @@
     const defaults = {
       enabled: true,
       language: 'zh-CN',
+      uiLocalization: false,
       contextRing: true,
       speedStats: true,
       overviewQuota: true,
@@ -45,6 +46,7 @@
         ...defaults,
         enabled: typeof src.enabled === 'boolean' ? src.enabled : defaults.enabled,
         language: ['zh-CN', 'zh-TW', 'en'].includes(src.language) ? src.language : defaults.language,
+        uiLocalization: typeof src.uiLocalization === 'boolean' ? src.uiLocalization : defaults.uiLocalization,
         contextRing: typeof src.contextRing === 'boolean' ? src.contextRing : defaults.contextRing,
         speedStats: typeof src.speedStats === 'boolean' ? src.speedStats : defaults.speedStats,
         overviewQuota: typeof src.overviewQuota === 'boolean' ? src.overviewQuota : defaults.overviewQuota,
@@ -1502,7 +1504,8 @@
         emit();
         if (activeId && state?.conversationId !== activeId) void refresh();
       }
-      getLocalizer()?.apply(options.enabled ? options.language : 'en', options.enabled);
+      const localizeNative = Boolean(options.enabled && options.uiLocalization);
+      getLocalizer()?.apply(localizeNative ? options.language : 'en', localizeNative, localizeNative);
 
       for (const [key, entry] of roots) {
         if (!entry.mount.isConnected || !entry.source.isConnected || (entry.kind === 'quota-halo' && !options.composerWorkingBeam)) {

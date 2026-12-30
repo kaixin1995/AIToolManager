@@ -1,5 +1,5 @@
 (() => {
-  const version='2.18.0';
+  const version='2.19.0';
   if(globalThis.__agyNativeAdapter?.version===version&&globalThis.__agyNativeAdapter.active)return;
   globalThis.__agyNativeAdapter?.dispose?.();
   let disposed=false;

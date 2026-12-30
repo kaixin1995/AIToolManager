@@ -210,7 +210,7 @@ public class FullStackTests
             Assert.Equal(Enumerable.Range(1, 12).Select(id => (long)id), replies.Select(reply => reply.Id).OrderBy(id => id));
             foreach (var reply in replies.Where(reply => reply.Id is >= 1 and <= 9))
                 Assert.True(reply.Body["error"] is null, $"调用 {reply.Id} 不应失败，却回了：{reply.Body["error"]}");
-            Assert.Equal(45, replies.Single(reply => reply.Id == 1).Body.Count);
+            Assert.Equal(46, replies.Single(reply => reply.Id == 1).Body.Count);
             JsonObject state = replies.Single(reply => reply.Id == 2).Body;
             Assert.Equal(conversationId, state["conversationId"]!.GetValue<string>());
             Assert.IsType<JsonArray>(state["contextWindow"]!["categories"]);

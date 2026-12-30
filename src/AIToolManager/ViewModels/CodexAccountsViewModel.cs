@@ -140,6 +140,7 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
 {
     private readonly Action<CodexSyncWorkerStatus>? _workerStatusHandler;
     private int _disposed;
+    private int _silentRefreshing;
 
     [ObservableProperty] private ObservableCollection<CodexAccountRowVm> _accounts = new();
     [ObservableProperty] private string _searchText = "";
@@ -358,6 +359,104 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
         finally
         {
             IsLoading = false;
+        }
+    }
+
+    /// <summary>
+    /// 后台定时通过 AI-Tool 服务端安全刷新所有健康 Codex 账号额度（完全经 AI-Tool 服务端刷新，绝不从本机 IP 额外探测上游）。
+    /// </summary>
+    public async Task<(int Refreshed, int Failed)> RefreshAllQuotasSilentlyAsync(bool forceAll = false, CancellationToken ct = default)
+    {
+        if (Interlocked.Exchange(ref _silentRefreshing, 1) != 0)
+            return (0, 0);
+        try
+        {
+            var sync = AppServices.Config?.AiToolSync;
+            string? token = SyncTokenProtector.Unprotect(sync?.ProtectedSyncToken);
+            if (sync is null || !sync.Enabled || string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(sync.BaseUrl))
+                return (0, 0);
+
+            var initialList = await AppServices.AiToolSyncClient.ListCodexAccountsAsync(sync.BaseUrl, token, sync.ClientId, ct);
+            if (ct.IsCancellationRequested) return (0, 0);
+
+            RebuildRows(initialList);
+            IsConnected = true;
+
+            var nowUtc = DateTimeOffset.UtcNow;
+            var targets = initialList.Where(a =>
+            {
+                if (a.RequiresReauth) return false;
+                if (!forceAll && !string.IsNullOrWhiteSpace(a.LastQuotaCheckedAt)
+                    && DateTimeOffset.TryParse(a.LastQuotaCheckedAt, out var checkedAt)
+                    && (nowUtc - checkedAt.ToUniversalTime()) < TimeSpan.FromSeconds(50))
+                {
+                    return false;
+                }
+                return true;
+            }).ToList();
+
+            int ok = 0, fail = 0;
+            if (targets.Count > 0)
+            {
+                using var sem = new SemaphoreSlim(2);
+                var tasks = targets.Select(async (acct, idx) =>
+                {
+                    if (idx > 0)
+                        await Task.Delay(Math.Min(idx * 200, 1000), ct);
+                    await sem.WaitAsync(ct);
+                    try
+                    {
+                        await AppServices.AiToolSyncClient.RefreshCodexQuotaAsync(sync.BaseUrl, token, sync.ClientId, acct.Id, ct);
+                        Interlocked.Increment(ref ok);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        Interlocked.Increment(ref fail);
+                        AppLog.Debug($"[codex-sync] 自动刷新 {acct.DisplayName} 额度失败：{ex.Message}");
+                    }
+                    finally
+                    {
+                        sem.Release();
+                    }
+                }).ToList();
+
+                await Task.WhenAll(tasks);
+
+                if (ok > 0 && !ct.IsCancellationRequested)
+                {
+                    var latest = await AppServices.AiToolSyncClient.ListCodexAccountsAsync(sync.BaseUrl, token, sync.ClientId, ct);
+                    RebuildRows(latest);
+                    StatusBannerText = $"已连接 AI-Tool · 共 {latest.Count} 个 Codex 账号（自动刷额于 {DateTime.Now:HH:mm:ss}）";
+                }
+                else
+                {
+                    StatusBannerText = $"已连接 AI-Tool · 共 {initialList.Count} 个 Codex 账号（更新于 {DateTime.Now:HH:mm:ss}）";
+                }
+            }
+            else
+            {
+                StatusBannerText = $"已连接 AI-Tool · 共 {initialList.Count} 个 Codex 账号（更新于 {DateTime.Now:HH:mm:ss}）";
+            }
+
+            RefreshLocalStatus();
+            return (ok, fail);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return (0, 0);
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"[codex-sync] 后台自动刷新 Codex 额度异常：{ex.Message}");
+            return (0, 1);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _silentRefreshing, 0);
         }
     }
 

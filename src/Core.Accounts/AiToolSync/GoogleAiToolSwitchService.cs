@@ -111,6 +111,7 @@ public sealed class GoogleAiToolSwitchService
         account.Token.ExpiresIn = Math.Max(60, expirySec - nowSec);
         account.Token.TokenType = "Bearer";
         account.Token.OauthClientKey = OAuthClients.PersonalKey;
+        account.Token.Scope = string.IsNullOrWhiteSpace(lease.Scope) ? null : lease.Scope.Trim();
         if (!string.IsNullOrWhiteSpace(lease.ProjectId))
             account.Token.ProjectId = lease.ProjectId;
 

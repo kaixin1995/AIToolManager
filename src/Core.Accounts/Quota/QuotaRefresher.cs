@@ -205,6 +205,7 @@ public class QuotaRefresher
         account.Token.ExpiryTimestamp = now + refresh.Token.ExpiresIn;
         if (!string.IsNullOrEmpty(refresh.Token.RefreshToken)) account.Token.RefreshToken = refresh.Token.RefreshToken;
         if (!string.IsNullOrEmpty(refresh.Token.IdToken)) account.Token.IdToken = refresh.Token.IdToken;
+        if (!string.IsNullOrEmpty(refresh.Token.Scope)) account.Token.Scope = refresh.Token.Scope;
         if (account.IsOauthInvalid)
         {
             account.Disabled = false;

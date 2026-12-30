@@ -61,9 +61,17 @@ public class EnhancementAppTests
         try
         {
             var ring = vm.Features.Single(feature => feature.Key == "contextRing");
-            Assert.Equal(4, vm.Features.Count);
-            Assert.Equal(["speedStats", "overviewQuota", "composerWorkingBeam", "contextRing"], vm.Features.Select(feature => feature.Key).ToArray());
+            var uiLoc = vm.Features.Single(feature => feature.Key == "uiLocalization");
+            Assert.Equal(5, vm.Features.Count);
+            Assert.Equal(["speedStats", "overviewQuota", "composerWorkingBeam", "contextRing", "uiLocalization"], vm.Features.Select(feature => feature.Key).ToArray());
             Assert.True(ring.IsOn);
+            Assert.False(uiLoc.IsOn);
+
+            AppTestHost.RunOnUi(() => uiLoc.IsOn = true);
+            await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().UiLocalization, "可选界面汉化开关写入设置");
+            Assert.Contains("\"uiLocalization\":true", File.ReadAllText(Path.Combine(Host.Root, "enhancement", "settings.json")));
+            AppTestHost.RunOnUi(() => uiLoc.IsOn = false);
+            await AppTestHost.UntilAsync(() => !AppServices.EnhancementSettings.Get().UiLocalization, "可选界面汉化开关恢复默认关闭");
 
             AppTestHost.RunOnUi(() => vm.SelectedBeamPalette = vm.BeamPalettes.Single(o => o.Value == "aurora"));
             await AppTestHost.UntilAsync(() => AppServices.EnhancementSettings.Get().ComposerWorkingBeamPalette == "aurora", "流光配色写入设置");
@@ -104,7 +112,7 @@ public class EnhancementAppTests
         }
         finally
         {
-            AppServices.EnhancementSettings.SetPatch(JsonSerializer.Deserialize<JsonElement>("""{"contextRing":true}"""), out _);
+            AppServices.EnhancementSettings.SetPatch(JsonSerializer.Deserialize<JsonElement>("""{"contextRing":true,"uiLocalization":false}"""), out _);
             AppTestHost.RunOnUi(vm.Dispose);
         }
     }

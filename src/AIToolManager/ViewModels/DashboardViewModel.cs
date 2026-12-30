@@ -360,12 +360,6 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         if (AppServices.Config is null) return;
         IsAiToolSyncEnabled = AppServices.Config.AiToolSync?.Enabled == true;
         var cfg = AppServices.Config.AutoRefresh;
-        if (IsAiToolSyncEnabled)
-        {
-            AutoRefreshPresetKey = "0";
-            AutoRefreshStatusText = "已由 AI-Tool 托管配额（本机定时刷新已暂停）";
-            return;
-        }
         if (!cfg.Enabled)
         {
             AutoRefreshPresetKey = "0";
@@ -373,6 +367,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         }
         AutoRefreshPresetKey = cfg.IntervalMinutes switch
         {
+            2 => "2",
             3 => "3",
             5 => "5",
             10 => "10",
@@ -385,12 +380,6 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     public void SetAutoRefreshInterval(string minutesText)
     {
         if (AppServices.Config is null) return;
-        if (AppServices.Config.AiToolSync?.Enabled == true)
-        {
-            SyncAutoRefreshPresetFromConfig();
-            Toast?.Invoke("已启用 AI-Tool 联动，配额由 AI-Tool 统一管理，本机定时刷新保持暂停");
-            return;
-        }
         if (!int.TryParse(minutesText, out var minutes)) return;
         if (minutes <= 0)
         {
@@ -406,7 +395,9 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         AppServices.Config.AutoRefresh.IntervalMinutes = minutes;
         AppServices.SaveConfigInBackground();
         SyncAutoRefreshPresetFromConfig();
-        Toast?.Invoke($"已开启自动刷新：每 {minutes} 分钟自动更新一次额度");
+        Toast?.Invoke(IsAiToolSyncEnabled
+            ? $"已开启 AI-Tool 自动刷额：每 {minutes} 分钟经服务端更新一次额度"
+            : $"已开启自动刷新：每 {minutes} 分钟自动更新一次额度");
     }
 
     [RelayCommand]

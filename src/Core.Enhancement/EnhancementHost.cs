@@ -156,14 +156,16 @@ public sealed class EnhancementHost : IAsyncDisposable
     private async Task SyncSwarmLanguageAsync()
     {
         var settings = _options.Settings.Get();
-        string language = settings.Enabled ? settings.Language : "en";
+        bool localize = settings.Enabled && settings.UiLocalization;
+        string language = localize ? settings.Language : "en";
+        string activeLiteral = localize ? "true" : "false";
         SwarmSession[] swarms;
         lock (_gate) swarms = _swarms.Values.ToArray();
         foreach (var swarm in swarms)
         {
             try
             {
-                await swarm.Client.EvaluateAsync($"globalThis.__agyLocalization?.apply({InjectionBundle.Quote(language)},false)").ConfigureAwait(false);
+                await swarm.Client.EvaluateAsync($"globalThis.__agyLocalization?.apply({InjectionBundle.Quote(language)},false,{activeLiteral})").ConfigureAwait(false);
             }
             catch (CdpException)
             {
@@ -830,25 +832,29 @@ public sealed class EnhancementHost : IAsyncDisposable
     private async Task MaintainSwarmAsync(SwarmSession session, CancellationToken ct)
     {
         var settings = _options.Settings.Get();
-        string wanted = settings.Enabled ? settings.Language : "en";
+        bool localize = settings.Enabled && settings.UiLocalization;
+        string wanted = localize ? settings.Language : "en";
+        string activeLiteral = localize ? "true" : "false";
         var check = await session.Client.EvaluateAsync(
-            "({ready:Boolean(globalThis.__agyLocalization),lang:globalThis.__agyLocalization?.language||''})", returnByValue: true, ct: ct).ConfigureAwait(false);
+            "({ready:Boolean(globalThis.__agyLocalization),lang:globalThis.__agyLocalization?.language||'',active:globalThis.__agyLocalization?.enabled===true})", returnByValue: true, ct: ct).ConfigureAwait(false);
         bool ready = false;
         string language = "";
+        bool active = false;
         if (check.Value is { ValueKind: JsonValueKind.Object } value)
         {
             ready = value.TryGetProperty("ready", out var readyFlag) && readyFlag.ValueKind == JsonValueKind.True;
             language = Text(value, "lang");
+            active = value.TryGetProperty("active", out var activeFlag) && activeFlag.ValueKind == JsonValueKind.True;
         }
         if (!ready) await session.Client.EvaluateAsync(SwarmSource(), ct: ct).ConfigureAwait(false);
-        else if (language != wanted)
-            await session.Client.EvaluateAsync($"globalThis.__agyLocalization?.apply({InjectionBundle.Quote(wanted)},false)", ct: ct).ConfigureAwait(false);
+        else if (active != localize || (localize && language != wanted))
+            await session.Client.EvaluateAsync($"globalThis.__agyLocalization?.apply({InjectionBundle.Quote(wanted)},false,{activeLiteral})", ct: ct).ConfigureAwait(false);
     }
 
     private string SwarmSource()
     {
         var settings = _options.Settings.Get();
-        return InjectionBundle.SwarmI18nSource(settings.Enabled, settings.Language, _options.ScriptOverrideDirectory);
+        return InjectionBundle.SwarmI18nSource(settings.Enabled && settings.UiLocalization, settings.Language, _options.ScriptOverrideDirectory);
     }
 
     private async Task<PageHealth> EvaluateHealthAsync(ClientSession session, CancellationToken ct)

@@ -6,22 +6,35 @@ using Core.Common.Logging;
 
 namespace Core.Accounts.Switching;
 
-/// <summary>文件凭据回退（~/.gemini 系，照搬 AM write_to_file_credentials 的路径语义）。</summary>
+/// <summary>文件凭据回退（~/.gemini 系，兼容 Antigravity 2.x 与 2.43+ slottedTokenStorage 双槽位）。</summary>
 public static class FileCredentialStore
 {
     private static string Home => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    private static string AppData => Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
     public static readonly string JetskiStandalonePath = Path.Combine(Home, ".gemini", "jetski-standalone-oauth-token");
+    public static readonly string JetskiStandaloneUnifiedPath = Path.Combine(Home, ".gemini", "jetski-standalone-oauth-token-unified");
+    public static readonly string UnifiedSessionFlagPath = Path.Combine(Home, ".gemini", "antigravity-unified-session");
     public static readonly string OauthCredsPath = Path.Combine(Home, ".gemini", "oauth_creds.json");
     public static readonly string AgyCliPath = Path.Combine(Home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+    public static readonly string AgyCliUnifiedPath = Path.Combine(Home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified");
+    public static readonly string CredentialUserScopePath = Path.Combine(AppData, "Antigravity", "credential-user-scope");
 
-    /// <summary>写入 agy CLI 文件凭据并回读校验（照搬 AM verify_agy_credentials 语义）。</summary>
-    public static bool WriteAgyCli(string payloadJson)
+    /// <summary>写入 agy CLI 文件凭据并回读校验（按令牌客户端类型同步维护 classic / unified 槽位）。</summary>
+    public static bool WriteAgyCli(string payloadJson, bool isUnified = false, string? unifiedPayloadJson = null)
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(AgyCliPath)!);
             AtomicFile.WriteText(AgyCliPath, payloadJson);
+            if (isUnified)
+            {
+                AtomicFile.WriteText(AgyCliUnifiedPath, unifiedPayloadJson ?? payloadJson);
+            }
+            else
+            {
+                TryDeleteFile(AgyCliUnifiedPath);
+            }
             var readBack = File.ReadAllText(AgyCliPath);
             return readBack == payloadJson;
         }
@@ -33,17 +46,50 @@ public static class FileCredentialStore
     }
 
     public static bool WriteAll(TokenData token, string keyringPayload)
+        => WriteAllToDirectory(token, keyringPayload, Path.Combine(Home, ".gemini"), Path.Combine(AppData, "Antigravity"));
+
+    /// <summary>可测试的目录级写入入口：同步维护 classic/unified 槽位标志与回退文件，防止 Antigravity 2.43+ 读到残留旧会话。</summary>
+    internal static bool WriteAllToDirectory(TokenData token, string keyringPayload, string geminiDir, string antigravityAppDataDir)
     {
         bool ok = true;
+        bool isUnified = KeyringStore.IsUnifiedClient(token);
+        string jetskiPath = Path.Combine(geminiDir, "jetski-standalone-oauth-token");
+        string jetskiUnifiedPath = Path.Combine(geminiDir, "jetski-standalone-oauth-token-unified");
+        string unifiedFlagPath = Path.Combine(geminiDir, "antigravity-unified-session");
+        string oauthCredsPath = Path.Combine(geminiDir, "oauth_creds.json");
+        string agyUnifiedPath = Path.Combine(geminiDir, "antigravity-cli", "antigravity-oauth-token-unified");
+        string credScopePath = Path.Combine(antigravityAppDataDir, "credential-user-scope");
+
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(JetskiStandalonePath)!);
-            AtomicFile.WriteText(JetskiStandalonePath, keyringPayload);
+            Directory.CreateDirectory(geminiDir);
+            AtomicFile.WriteText(jetskiPath, keyringPayload);
         }
         catch (Exception ex) { AppLog.Debug($"jetski-standalone 写入失败：{ex.Message}"); ok = false; }
+
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(OauthCredsPath)!);
+            if (isUnified)
+            {
+                var unifiedPayload = KeyringStore.BuildPayload(token, unified: true);
+                AtomicFile.WriteText(jetskiUnifiedPath, unifiedPayload);
+                AtomicFile.WriteText(unifiedFlagPath, "");
+            }
+            else
+            {
+                // 切回个人槽位（1071006060591-...）时清理 2.43+ unified 标志与镜像文件，让 slottedTokenStorage 切回标准槽位
+                TryDeleteFile(unifiedFlagPath);
+                TryDeleteFile(jetskiUnifiedPath);
+                TryDeleteFile(agyUnifiedPath);
+            }
+            // 清除旧账号的 credential-user-scope，避免新账号启动时复用到上一账号的本机范围标签
+            TryDeleteFile(credScopePath);
+        }
+        catch (Exception ex) { AppLog.Debug($"unified 槽位同步失败：{ex.Message}"); }
+
+        try
+        {
+            Directory.CreateDirectory(geminiDir);
             var creds = System.Text.Json.JsonSerializer.Serialize(new
             {
                 access_token = token.AccessToken,
@@ -52,21 +98,45 @@ public static class FileCredentialStore
                 id_token = token.IdToken,
                 expiry_timestamp = token.ExpiryTimestamp,
             }, JsonOpts.Compact);
-            AtomicFile.WriteText(OauthCredsPath, creds);
+            AtomicFile.WriteText(oauthCredsPath, creds);
         }
         catch (Exception ex) { AppLog.Debug($"oauth_creds 写入失败：{ex.Message}"); ok = false; }
         return ok;
     }
 
-    /// <summary>读取本地 agy CLI 凭据中的 refresh_token（客户端状态探测）。</summary>
-    public static string? ReadAgyRefreshToken()
+    private static void TryDeleteFile(string path)
     {
         try
         {
-            if (!File.Exists(AgyCliPath)) return null;
-            var json = File.ReadAllText(AgyCliPath);
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch { /* ignore */ }
+    }
+
+    /// <summary>读取本地 agy CLI 凭据中的 refresh_token（兼容 2.43+ unified 与 classic 槽位）。</summary>
+    public static string? ReadAgyRefreshToken()
+    {
+        bool preferUnified = File.Exists(UnifiedSessionFlagPath);
+        var order = preferUnified
+            ? new[] { AgyCliUnifiedPath, AgyCliPath }
+            : new[] { AgyCliPath, AgyCliUnifiedPath };
+        foreach (var path in order)
+        {
+            var rt = ReadRefreshTokenFromFile(path);
+            if (!string.IsNullOrEmpty(rt)) return rt;
+        }
+        return null;
+    }
+
+    private static string? ReadRefreshTokenFromFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var json = File.ReadAllText(path);
             using var doc = System.Text.Json.JsonDocument.Parse(json);
             if (doc.RootElement.TryGetProperty("token", out var t)
+                && t.ValueKind == System.Text.Json.JsonValueKind.Object
                 && t.TryGetProperty("refresh_token", out var rt))
                 return rt.GetString();
             if (doc.RootElement.TryGetProperty("refresh_token", out var rt2))

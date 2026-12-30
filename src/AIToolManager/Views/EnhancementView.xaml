@@ -18,7 +18,7 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0">
                     <TextBlock Text="Antigravity 增强" Style="{DynamicResource TextTitle}"/>
-                    <TextBlock Text="界面全量汉化 · 实时 tok/s · Gemini 限额进度条 · 360° 工作流光 · 运行中任务醒目着色"
+                    <TextBlock Text="实时 tok/s · Gemini 限额进度条 · 360° 工作流光 · 运行中任务高亮 · 可选界面脚本汉化"
                                Style="{DynamicResource TextMuted}" Margin="0,2,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -162,7 +162,7 @@
                 <Border Grid.Column="0" Style="{DynamicResource Card}" VerticalAlignment="Top">
                     <StackPanel>
                         <TextBlock Text="核心增强开关" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
-                        <TextBlock Text="仅保留精简高频功能，开关改动立即生效。启用总开关后自动生效「界面全量汉化」与「左侧运行中任务醒目着色」，已移除多余的右键菜单、气泡着色、提示词改写等杂项功能。"
+                        <TextBlock Text="仅保留精简高频功能，开关改动立即生效。官方客户端已支持中文，「界面脚本汉化」现改为按需可选开关（关闭后完全保留官方原生界面，仅保留增效组件与运行中任务高亮）。"
                                    Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,10"/>
                         <ItemsControl ItemsSource="{Binding Features}">
                             <ItemsControl.ItemTemplate>
@@ -188,7 +188,7 @@
                     <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
                         <StackPanel>
                             <TextBlock Text="语言与流光外观" Style="{DynamicResource TextSection}" Margin="0,0,0,4"/>
-                            <TextBlock Text="配置 Antigravity 界面汉化语言与工作时 360° 流光边框配色。"
+                            <TextBlock Text="配置增强组件显示语言（开启「界面脚本汉化」时同时作为汉化目标语言）与工作时 360° 流光边框配色。"
                                        Style="{DynamicResource TextMuted}" FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,12"/>
                             <Grid>
                                 <Grid.ColumnDefinitions>
