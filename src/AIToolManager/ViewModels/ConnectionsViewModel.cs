@@ -665,7 +665,39 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
                 .ConfigureAwait(true);
 
             if (Volatile.Read(ref _disposed) != 0) return;
-            LoadSnapshotsForView(snapshots);
+
+            string filterKey = FilterKey;
+            string familyFilter = SelectedFamilyFilter;
+            string searchQuery = (SearchKeyword ?? "").Trim();
+            string? expandedKey = _expandedRowKey;
+
+            // 将最多 250 条连接行的汇总计数与字符串/Tooltip 组装移到后台线程，每秒轮询不占用 UI 线程 CPU
+            var prepared = await Task.Run(() =>
+                BuildPreparedSnapshot(snapshots, filterKey, familyFilter, searchQuery, expandedKey))
+                .ConfigureAwait(true);
+
+            if (Volatile.Read(ref _disposed) != 0) return;
+
+            _latestRawSnapshots = prepared.Raw;
+            TotalCapturedCount = prepared.TotalCount;
+            ActiveConnectionCount = prepared.ActiveCount;
+            DirectUnproxiedCount = prepared.DirectUnproxiedCount;
+            AppLocalProxyCount = prepared.AppLocalProxyCount;
+            DirectBypassCount = prepared.DirectUnproxiedCount + prepared.AppLocalProxyCount;
+            TelemetryConnectionCount = prepared.TelemetryCount;
+
+            if (string.Equals(FilterKey, filterKey, StringComparison.Ordinal)
+                && string.Equals(SelectedFamilyFilter, familyFilter, StringComparison.Ordinal)
+                && string.Equals((SearchKeyword ?? "").Trim(), searchQuery, StringComparison.Ordinal)
+                && string.Equals(_expandedRowKey, expandedKey, StringComparison.Ordinal))
+            {
+                ApplyBuiltRows(prepared.Rows);
+            }
+            else
+            {
+                ApplyFilterToSnapshot();
+            }
+
             if (!IsPaused)
                 AutoRefreshBadgeText = $"自动刷新 · {DateTime.Now:HH:mm:ss}";
         }
@@ -682,23 +714,65 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
     /// <summary>将快照列表同步至界面视图并应用当前筛选条件（同时供排版单测直接注入极限样本）。</summary>
     public void LoadSnapshotsForView(IReadOnlyList<TrackedConnectionSnapshot> snapshots)
     {
-        _latestRawSnapshots = snapshots ?? Array.Empty<TrackedConnectionSnapshot>();
-        TotalCapturedCount = _latestRawSnapshots.Count;
-        ActiveConnectionCount = _latestRawSnapshots.Count(x => x.State is TrackedConnectionState.Active or TrackedConnectionState.Connecting);
-        DirectUnproxiedCount = _latestRawSnapshots.Count(x => x.RouteKind == ConnectionRouteKind.DirectPublic);
-        AppLocalProxyCount = _latestRawSnapshots.Count(x => x.RouteKind == ConnectionRouteKind.AppLocalProxy);
-        DirectBypassCount = DirectUnproxiedCount + AppLocalProxyCount;
-        TelemetryConnectionCount = _latestRawSnapshots.Count(x => x.IsTelemetry);
-        ApplyFilterToSnapshot();
+        var prepared = BuildPreparedSnapshot(
+            snapshots,
+            FilterKey,
+            SelectedFamilyFilter,
+            (SearchKeyword ?? "").Trim(),
+            _expandedRowKey);
+        _latestRawSnapshots = prepared.Raw;
+        TotalCapturedCount = prepared.TotalCount;
+        ActiveConnectionCount = prepared.ActiveCount;
+        DirectUnproxiedCount = prepared.DirectUnproxiedCount;
+        AppLocalProxyCount = prepared.AppLocalProxyCount;
+        DirectBypassCount = prepared.DirectUnproxiedCount + prepared.AppLocalProxyCount;
+        TelemetryConnectionCount = prepared.TelemetryCount;
+        ApplyBuiltRows(prepared.Rows);
     }
 
-    private void ApplyFilterToSnapshot()
+    private sealed record PreparedConnectionSnapshot(
+        IReadOnlyList<TrackedConnectionSnapshot> Raw,
+        int TotalCount,
+        int ActiveCount,
+        int DirectUnproxiedCount,
+        int AppLocalProxyCount,
+        int TelemetryCount,
+        List<ConnectionRowVm> Rows);
+
+    private static PreparedConnectionSnapshot BuildPreparedSnapshot(
+        IReadOnlyList<TrackedConnectionSnapshot>? snapshots,
+        string filterKey,
+        string selectedFamilyFilter,
+        string query,
+        string? expandedRowKey)
     {
-        var query = (SearchKeyword ?? "").Trim();
-        IEnumerable<TrackedConnectionSnapshot> seq = _latestRawSnapshots;
+        var raw = snapshots ?? Array.Empty<TrackedConnectionSnapshot>();
+        int total = raw.Count;
+        int active = 0, direct = 0, appLocal = 0, telemetry = 0;
+        for (int i = 0; i < raw.Count; i++)
+        {
+            var x = raw[i];
+            if (x.State is TrackedConnectionState.Active or TrackedConnectionState.Connecting) active++;
+            if (x.RouteKind == ConnectionRouteKind.DirectPublic) direct++;
+            else if (x.RouteKind == ConnectionRouteKind.AppLocalProxy) appLocal++;
+            if (x.IsTelemetry) telemetry++;
+        }
+
+        var rows = FilterAndBuildRows(raw, filterKey, selectedFamilyFilter, query, expandedRowKey);
+        return new PreparedConnectionSnapshot(raw, total, active, direct, appLocal, telemetry, rows);
+    }
+
+    private static List<ConnectionRowVm> FilterAndBuildRows(
+        IReadOnlyList<TrackedConnectionSnapshot> raw,
+        string filterKey,
+        string selectedFamilyFilter,
+        string query,
+        string? expandedRowKey)
+    {
+        IEnumerable<TrackedConnectionSnapshot> seq = raw;
 
         // 1. 按代理路径/运行状态筛选
-        seq = FilterKey switch
+        seq = filterKey switch
         {
             "proxied" => seq.Where(x => x.RouteKind == ConnectionRouteKind.TransparentProxy),
             "direct" => seq.Where(x => x.RouteKind == ConnectionRouteKind.DirectPublic),
@@ -710,7 +784,7 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
         };
 
         // 2. 叠加按 AI 程序分类交叉筛选
-        seq = SelectedFamilyFilter switch
+        seq = selectedFamilyFilter switch
         {
             "Antigravity" => seq.Where(x => string.Equals(x.AiFamily, "Antigravity", StringComparison.OrdinalIgnoreCase)),
             "Codex" => seq.Where(x => string.Equals(x.AiFamily, "Codex", StringComparison.OrdinalIgnoreCase)),
@@ -722,10 +796,11 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
         var rows = seq.Select(s =>
         {
             var r = new ConnectionRowVm(s);
-            if (_expandedRowKey is not null && string.Equals(r.StableKey, _expandedRowKey, StringComparison.Ordinal))
+            if (expandedRowKey is not null && string.Equals(r.StableKey, expandedRowKey, StringComparison.Ordinal))
                 r.IsExpanded = true;
             return r;
         }).ToList();
+
         if (!string.IsNullOrEmpty(query))
         {
             rows = rows
@@ -733,6 +808,22 @@ public partial class ConnectionsViewModel : ObservableObject, IDisposable
                 .ToList();
         }
 
+        return rows;
+    }
+
+    private void ApplyFilterToSnapshot()
+    {
+        var rows = FilterAndBuildRows(
+            _latestRawSnapshots,
+            FilterKey,
+            SelectedFamilyFilter,
+            (SearchKeyword ?? "").Trim(),
+            _expandedRowKey);
+        ApplyBuiltRows(rows);
+    }
+
+    private void ApplyBuiltRows(List<ConnectionRowVm> rows)
+    {
         // 单次整体替换集合，避免每秒刷新时 Clear + 逐条 Add 触发数百次 WPF CollectionChanged 布局通知
         FilteredConnections = new ObservableCollection<ConnectionRowVm>(rows);
 

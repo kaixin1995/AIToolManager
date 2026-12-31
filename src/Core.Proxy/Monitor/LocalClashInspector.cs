@@ -33,7 +33,8 @@ public static class LocalClashInspector
         if (DateTimeOffset.UtcNow < _cooldownUntil)
             return result;
 
-        var candidates = DiscoverCandidateControllers();
+        // 将本地 Clash 配置文件（YAML）扫描与读取移出调用线程，避免在 WPF UI 线程触发同步磁盘 IO
+        var candidates = await Task.Run(DiscoverCandidateControllers, ct).ConfigureAwait(false);
         foreach (var candidate in candidates)
         {
             try

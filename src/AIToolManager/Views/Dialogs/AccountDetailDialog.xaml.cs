@@ -17,6 +17,8 @@ public partial class AccountDetailDialog : Window
     private List<QuotaPoolTabVm> _poolTabs = new();
     private string? _selectedPoolKey;
     private bool _isRefreshingQuota;
+    private bool _capturingFingerprint;
+    private bool _saving;
     private int _windowLoadVersion;
 
     public bool Saved { get; private set; }
@@ -228,18 +230,32 @@ public partial class AccountDetailDialog : Window
             $"sqmId:        {_pendingProfile.SqmId}";
     }
 
-    private void OnCaptureFingerprint(object sender, RoutedEventArgs e)
+    private async void OnCaptureFingerprint(object sender, RoutedEventArgs e)
     {
-        var svc = new DeviceFingerprintService(AppPaths.DataDirectory);
-        var captured = svc.Capture();
-        if (captured is null)
+        if (_capturingFingerprint) return;
+        _capturingFingerprint = true;
+        StatusHint.Text = "正在读取本地 Antigravity 设备指纹…";
+        try
         {
-            StatusHint.Text = "未在本地 Antigravity storage.json 中读取到现有设备指纹";
-            return;
+            var captured = await Task.Run(() => new DeviceFingerprintService(AppPaths.DataDirectory).Capture());
+            if (!IsLoaded) return;
+            if (captured is null)
+            {
+                StatusHint.Text = "未在本地 Antigravity storage.json 中读取到现有设备指纹";
+                return;
+            }
+            _pendingProfile = captured;
+            RefreshFingerprintText();
+            StatusHint.Text = "已捕获当前客户端设备指纹，点击「保存修改」后生效";
         }
-        _pendingProfile = captured;
-        RefreshFingerprintText();
-        StatusHint.Text = "已捕获当前客户端设备指纹，点击「保存修改」后生效";
+        catch (Exception ex)
+        {
+            if (IsLoaded) StatusHint.Text = $"捕获设备指纹失败：{ex.Message}";
+        }
+        finally
+        {
+            _capturingFingerprint = false;
+        }
     }
 
     private void OnGenerateFingerprint(object sender, RoutedEventArgs e)
@@ -256,15 +272,30 @@ public partial class AccountDetailDialog : Window
         StatusHint.Text = "已清除设备指纹绑定，点击「保存修改」后生效";
     }
 
-    private void OnSave(object sender, RoutedEventArgs e)
+    private async void OnSave(object sender, RoutedEventArgs e)
     {
+        if (_saving) return;
+        _saving = true;
         _account.CustomLabel = string.IsNullOrWhiteSpace(LabelBox.Text) ? null : LabelBox.Text.Trim();
         _account.Priority = int.TryParse(PriorityBox.Text.Trim(), out var p) ? Math.Clamp(p, 1, 100) : 50;
         _account.DeviceProfile = _pendingProfile;
 
-        AppServices.AccountStore.Save(_account);
-        Saved = true;
-        try { DialogResult = true; } catch (InvalidOperationException) { Close(); }
+        StatusHint.Text = "正在保存账号设置…";
+        try
+        {
+            await Task.Run(() => AppServices.AccountStore.Save(_account));
+            Saved = true;
+            if (!IsLoaded) return;
+            try { DialogResult = true; } catch (InvalidOperationException) { Close(); }
+        }
+        catch (Exception ex)
+        {
+            if (IsLoaded) StatusHint.Text = $"保存失败：{ex.Message}";
+        }
+        finally
+        {
+            _saving = false;
+        }
     }
 
     private void OnCancel(object sender, RoutedEventArgs e)

@@ -270,18 +270,33 @@ internal sealed class PricingStore(string directory, Func<HttpRequestMessage, Ca
     private static readonly TimeSpan OfficialTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan PartnerTimeout = TimeSpan.FromSeconds(8);
     private readonly object _gate = new();
+    private DateTime _cachedMtimeUtc;
+    private long _cachedLength = -1;
+    private JsonObject? _cachedMerged;
 
     private string Path => System.IO.Path.Combine(directory, "pricing.json");
 
-    /// <summary>当前单价表：{rates, checkedAt, source, status}；基准里有的模型保证出现在结果里。</summary>
+    /// <summary>当前单价表：{rates, checkedAt, source, status}；命中内存缓存时零读盘，外部修改自动刷新。</summary>
     public JsonObject Get()
     {
         lock (_gate)
         {
-            JsonObject? data = Js.ParseObjectOrNull(File.Exists(Path) ? File.ReadAllText(Path) : null);
+            var fi = new FileInfo(Path);
+            if (fi.Exists)
+            {
+                if (_cachedMerged is not null && _cachedMtimeUtc == fi.LastWriteTimeUtc && _cachedLength == fi.Length)
+                    return (JsonObject)_cachedMerged.DeepClone();
+            }
+            else if (_cachedMerged is not null && _cachedLength == -1)
+            {
+                return (JsonObject)_cachedMerged.DeepClone();
+            }
+
+            JsonObject? data = fi.Exists ? Js.ParseObjectOrNull(File.ReadAllText(Path)) : null;
+            JsonObject mergedObj;
             if (data?["rates"] is JsonArray savedRates)
             {
-                var result = (JsonObject)data.DeepClone();
+                mergedObj = (JsonObject)data.DeepClone();
                 var merged = new JsonArray();
                 foreach (var saved in savedRates) merged.Add(saved?.DeepClone());
                 foreach (var baseline in Pricing.DefaultRates())
@@ -289,16 +304,23 @@ internal sealed class PricingStore(string directory, Func<HttpRequestMessage, Ca
                     if (savedRates.OfType<JsonObject>().Any(saved => Js.Text(saved["model"]) == Js.Text(baseline!["model"]))) continue;
                     merged.Add(baseline!.DeepClone());
                 }
-                result["rates"] = merged;
-                return result;
+                mergedObj["rates"] = merged;
             }
-            return new JsonObject
+            else
             {
-                ["rates"] = Pricing.DefaultRates(),
-                ["checkedAt"] = Pricing.VerifiedAt,
-                ["source"] = Pricing.Source,
-                ["status"] = "snapshot",
-            };
+                mergedObj = new JsonObject
+                {
+                    ["rates"] = Pricing.DefaultRates(),
+                    ["checkedAt"] = Pricing.VerifiedAt,
+                    ["source"] = Pricing.Source,
+                    ["status"] = "snapshot",
+                };
+            }
+
+            _cachedMerged = mergedObj;
+            _cachedMtimeUtc = fi.Exists ? fi.LastWriteTimeUtc : default;
+            _cachedLength = fi.Exists ? fi.Length : -1;
+            return (JsonObject)mergedObj.DeepClone();
         }
     }
 
@@ -403,6 +425,8 @@ internal sealed class PricingStore(string directory, Func<HttpRequestMessage, Ca
                 WriteIndented = true,
                 Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
             }));
+            _cachedMerged = null;
+            _cachedLength = -2;
         }
         return data;
     }

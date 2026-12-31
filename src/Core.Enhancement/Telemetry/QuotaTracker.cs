@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 
 namespace Core.Enhancement.Telemetry;
@@ -26,7 +27,7 @@ public sealed class QuotaTracker
     private readonly Func<double> _now;
     private readonly Func<int> _retentionDays;
     private readonly object _gate = new();
-    private readonly Dictionary<string, (double AtMs, JsonArray Estimates)> _latest = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (double AtMs, string EstimatesJson)> _latest = new(StringComparer.Ordinal);
     private List<JsonObject> _history = new();
     private List<(string Email, double SinceMs)> _timeline = new();
 
@@ -255,13 +256,13 @@ public sealed class QuotaTracker
 
     private double RetentionWindowMs() => Math.Clamp(_retentionDays(), 1, 365) * OneDayMs;
 
-    /// <summary>某个账号最近一次估算的结果（供本软件界面显示）。</summary>
+    /// <summary>某个账号最近一次估算的结果（无锁读取，绝不因后台 Observe 写盘持锁而阻塞界面线程）。</summary>
     public JsonArray? LatestEstimates(string? accountKey)
     {
-        lock (_gate)
-        {
-            return _latest.TryGetValue(NormalizeEmail(accountKey is not null ? JsonValue.Create(accountKey) : null), out var latest) ? (JsonArray)latest.Estimates.DeepClone() : null;
-        }
+        string key = NormalizeEmail(accountKey is not null ? JsonValue.Create(accountKey) : null);
+        if (!_latest.TryGetValue(key, out var latest)) return null;
+        try { return JsonNode.Parse(latest.EstimatesJson) as JsonArray; }
+        catch { return null; }
     }
 
     /// <summary>
@@ -466,7 +467,7 @@ public sealed class QuotaTracker
             Directory.CreateDirectory(_directory);
             // 用副本组装：直接装进临时数组会让这些节点认它作父节点，下次写入时冲突
             File.WriteAllText(HistoryPath, new JsonArray(_history.Select(sample => (JsonNode?)sample.DeepClone()).ToArray()).ToJsonString(Indented));
-            _latest[scope] = (nowMs, (JsonArray)result.DeepClone());
+            _latest[scope] = (nowMs, result.ToJsonString());
             return new JsonObject { ["estimates"] = result };
         }
     }

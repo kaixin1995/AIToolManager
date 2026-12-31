@@ -506,6 +506,108 @@ public sealed class AiToolSyncTests : IDisposable
     }
 
     [Fact]
+    public void CodexUsageCollector_FailedTurnOnCompactedSegmentThread_ResolvesExactTurnModel_AndNeverFabricatesCodex()
+    {
+        var switcher = new CodexLocalSwitchService(_tempDir, _codexHome);
+        var baseTime = new DateTimeOffset(2026, 12, 30, 15, 0, 0, TimeSpan.Zero);
+        switcher.RecordTimelineEntry(new CodexTimelineEntry
+        {
+            SwitchedAtUtc = baseTime,
+            AiToolAccountId = "11111111-1111-1111-1111-111111111111",
+            LinkedSiteId = "22222222-2222-2222-2222-222222222222",
+            Email = "alice@example.com",
+            WorkspaceAccountId = "ws-001",
+            LastKnownAccessToken = "at-1",
+            LastKnownRefreshToken = "rt-1",
+        });
+
+        // 复现真实线上场景：
+        // 1. 会话发生压缩续写后 rollout 文件名为 rollout-...-<rootId>_<segmentId>.jsonl
+        // 2. state_5.sqlite 的 threads.id 仍为 rootId，且 model 停留在最初的 gpt-6.2-sol
+        // 3. 续写中途切到 gpt-6.3-astra (medium) 后被中断，thread_history_1.sqlite 记录的 thread_id 是 segmentId
+        // 4. 另有一条彻底缺少模型的孤儿异常 turn，绝不能伪造 model="codex" 上报
+        const string rootId = "01a2c1b3-0a39-7b31-93df-0cd640f32baf";
+        const string segmentId = "01a2c784-a314-7b51-ba70-d568926cbf11";
+        const string switchedTurnId = "01a2c78c-aa0d-73c1-b53c-ed4379b9d1d5";
+        const string segmentFallbackTurnId = "01a2c78c-bbbb-73c1-b53c-ed4379b9d1d5";
+        const string orphanThreadId = "01a2c999-0000-7000-8000-000000000000";
+
+        string sessDir = Path.Combine(_codexHome, "sessions", "2026", "12", "30");
+        Directory.CreateDirectory(sessDir);
+        string rolloutPath = Path.Combine(sessDir, $"rollout-2026-12-30T23-14-48-{rootId}_{segmentId}.jsonl");
+        File.WriteAllText(rolloutPath, string.Join('\n', new[]
+        {
+            $$$"""{"timestamp":"2026-12-30T15:14:48.000Z","type":"session_meta","payload":{"id":"{{{rootId}}}","session_id":"{{{rootId}}}","model_provider":"openai","account_id":"ws-001"}}""",
+            $$$"""{"timestamp":"2026-12-30T15:15:00.000Z","type":"turn_context","payload":{"turn_id":"turn-initial","model":"gpt-6.2-sol","effort":"high"}}""",
+            $$$"""{"timestamp":"2026-12-30T15:24:00.000Z","type":"turn_context","payload":{"turn_id":"{{{switchedTurnId}}}","model":"gpt-6.3-astra","effort":"medium"}}""",
+            $$$$"""{"timestamp":"2026-12-30T15:24:10.000Z","type":"token_usage_record","payload":{"thread_id":"{{{{rootId}}}}","turn_id":"{{{{switchedTurnId}}}}","response_id":"resp_seg_ok","usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":50,"total_tokens":1050}}}""",
+        }));
+
+        string stateDb = Path.Combine(_codexHome, "state_5.sqlite");
+        using (var conn = new SqliteConnection($"Data Source={stateDb}"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"""
+                CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT, model TEXT, reasoning_effort TEXT, creator_account_id TEXT, rollout_path TEXT);
+                INSERT INTO threads VALUES ('{rootId}', 'openai', 'gpt-6.2-sol', 'high', 'ws-001', '{rolloutPath.Replace("'", "''")}');
+                INSERT INTO threads VALUES ('{orphanThreadId}', 'openai', NULL, NULL, 'ws-001', '');
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        string histDb = Path.Combine(_codexHome, "thread_history_1.sqlite");
+        using (var conn = new SqliteConnection($"Data Source={histDb}"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            long tErr1 = new DateTimeOffset(2026, 12, 30, 15, 45, 12, TimeSpan.Zero).ToUnixTimeSeconds();
+            cmd.CommandText = $$"""
+                CREATE TABLE thread_turns (thread_id TEXT, turn_id TEXT, status TEXT, error_json TEXT, started_at INTEGER, completed_at INTEGER, duration_ms INTEGER);
+                INSERT INTO thread_turns VALUES ('{{segmentId}}', '{{switchedTurnId}}', 'interrupted', '', {{tErr1 - 30}}, {{tErr1}}, 30000);
+                INSERT INTO thread_turns VALUES ('{{orphanThreadId}}', 'turn-orphan', 'failed', '{"message":"network error"}', {{tErr1 - 5}}, {{tErr1}}, 5000);
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        var collector = new CodexUsageCollector(_tempDir, switcher, _codexHome);
+        var first = collector.CollectNewEvents();
+        Assert.Equal(2, first.NewlyQueued); // 1 token_usage_record + 1 interrupted turn（孤儿无模型 turn 被丢弃）
+
+        var batch = collector.PeekPendingBatch(10);
+        // 严禁出现任何 model == "codex" 的记录
+        Assert.DoesNotContain(batch, e => e.Model.Equals("codex", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(batch, e => e.EventKey.Contains("turn-orphan", StringComparison.Ordinal));
+
+        var errEvent = Assert.Single(batch, e => e.EventKey == $"turn-err:{segmentId}:{switchedTurnId}");
+        Assert.Equal("gpt-6.3-astra", errEvent.Model);
+        Assert.Equal("medium", errEvent.ReasoningEffort);
+        Assert.Equal("canceled", errEvent.Status);
+
+        collector.AcknowledgeUploaded(batch.Select(e => e.EventKey));
+
+        // 第 2 轮采集：rollout 文件未修改（stamp 命中缓存跳过），此时新增一个基于 segmentId 的失败 turn，仍能按需扫描 rollout 或 state_5 解析出真实模型
+        using (var conn = new SqliteConnection($"Data Source={histDb}"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            long tErr2 = new DateTimeOffset(2026, 12, 30, 15, 46, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+            cmd.CommandText = $$"""
+                INSERT INTO thread_turns VALUES ('{{segmentId}}', '{{segmentFallbackTurnId}}', 'failed', '{"message":"upstream timeout"}', {{tErr2 - 10}}, {{tErr2}}, 10000);
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        var second = collector.CollectNewEvents();
+        Assert.Equal(1, second.NewlyQueued);
+        var batch2 = collector.PeekPendingBatch(10);
+        var errEvent2 = Assert.Single(batch2);
+        Assert.Equal($"turn-err:{segmentId}:{segmentFallbackTurnId}", errEvent2.EventKey);
+        Assert.Equal("gpt-6.3-astra", errEvent2.Model);
+        Assert.Equal("fail", errEvent2.Status);
+    }
+
+    [Fact]
     public async Task BackgroundWorker_ReportsLocalRotation_Heals409Conflict_AndIgnoresForeignWorkspace()
     {
         const string token = "atsync_key001.secretvalue999";
@@ -904,7 +1006,7 @@ public sealed class AiToolSyncTests : IDisposable
         File.WriteAllLines(Path.Combine(sessDir, "rollout-err.jsonl"), new[]
         {
             JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(1).ToString("O"), ordinal = 0, type = "session_meta", payload = new { session_id = "s-err", model_provider = "openai", account_id = "ws-c1" } }),
-            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(5).ToString("O"), ordinal = 1, type = "token_usage_record", payload = new { thread_id = "s-err", turn_id = "t-err", response_id = "resp_err_1", usage = new { input_tokens = 100, cached_input_tokens = 0, output_tokens = 20, total_tokens = 120 } } }),
+            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(5).ToString("O"), ordinal = 1, type = "token_usage_record", payload = new { thread_id = "s-err", turn_id = "t-err", response_id = "resp_err_1", model = "gpt-5.4", usage = new { input_tokens = 100, cached_input_tokens = 0, output_tokens = 20, total_tokens = 120 } } }),
         });
 
         bool? sawForceRefresh = null;
@@ -1019,6 +1121,61 @@ public sealed class AiToolSyncTests : IDisposable
         Assert.True(r5.Success);
         Assert.True(r5.ConfigCleaned);
         Assert.False(r5.RelaunchedDesktop);
+    }
+
+    [Fact]
+    public async Task GoogleUsageCollector_PendingCount_IsLockFreeWhileCollectHoldsGate()
+    {
+        var googleSwitcher = new GoogleAiToolSwitchService(_tempDir);
+        var t0 = DateTimeOffset.UtcNow.AddMinutes(-2);
+        googleSwitcher.RecordTimelineEntry(new GoogleSyncTimelineEntry
+        {
+            SwitchedAtUtc = t0,
+            AiToolAccountId = "g-lockfree",
+            LinkedSiteId = "gs-lockfree",
+            Email = "lockfree@example.com",
+            DeviceProfileFingerprint = "12345678",
+        });
+
+        using var scanEntered = new ManualResetEventSlim(false);
+        using var allowScanFinish = new ManualResetEventSlim(false);
+        var collector = new GoogleUsageCollector(_tempDir, googleSwitcher, (_, _) =>
+        {
+            scanEntered.Set();
+            allowScanFinish.Wait(TimeSpan.FromSeconds(5));
+            return new[]
+            {
+                new LocalGoogleRequestSample("agy:lf-1", "conv-lf", "gemini-4-hydrogen", "success", "", 100, 50, 20, 120, 400, t0.AddSeconds(5)),
+            };
+        });
+
+        var collectTask = Task.Run(() => collector.CollectNewEvents(forceRefresh: true));
+        try
+        {
+            Assert.True(scanEntered.Wait(TimeSpan.FromSeconds(3)), "采集扫描未进入");
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int pendingDuringScan = collector.PendingCount;
+            sw.Stop();
+
+            Assert.True(sw.ElapsedMilliseconds < 200, $"PendingCount 被后台扫描锁阻塞了 {sw.ElapsedMilliseconds} ms");
+            Assert.Equal(0, pendingDuringScan);
+            Assert.False(collectTask.IsCompleted);
+        }
+        finally
+        {
+            allowScanFinish.Set();
+            await collectTask;
+        }
+
+        Assert.Equal(1, collector.PendingCount);
+
+        // 重载磁盘后缓存计数仍与队列一致
+        var reloaded = new GoogleUsageCollector(_tempDir, googleSwitcher, (_, _) => Array.Empty<LocalGoogleRequestSample>());
+        Assert.Equal(1, reloaded.PendingCount);
+
+        reloaded.AcknowledgeUploaded(new[] { "agy:lf-1" });
+        Assert.Equal(0, reloaded.PendingCount);
     }
 
     private sealed class RecordingCodexDesktopController(CodexDesktopProcessState state) : ICodexDesktopController

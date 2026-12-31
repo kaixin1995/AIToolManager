@@ -43,6 +43,9 @@ public sealed class CodexUsageCollector
     private const int MaxSingleRequestDurationMsFallback = 300_000;    // 仅由上一条 token_usage_record 兜底时上限 5 分钟
 
     private static readonly Regex LogItemIdRegex = new(@"item_id=""([^""]+)""", RegexOptions.Compiled);
+    private static readonly Regex RolloutFileIdsRegex = new(
+        @"^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+?)(?:\.jsonl(?:\.zst)?)$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly JsonSerializerOptions CursorJson = new()
     {
@@ -57,6 +60,7 @@ public sealed class CodexUsageCollector
     private readonly object _gate = new();
     private CodexSyncCursorState _state = new();
     private HashSet<string> _uploadedSet = new(StringComparer.Ordinal);
+    private int _pendingCount;
 
     public CodexUsageCollector(string dataDirectory, CodexLocalSwitchService switcher, string? codexHomeOverride = null)
     {
@@ -66,10 +70,8 @@ public sealed class CodexUsageCollector
         LoadState();
     }
 
-    public int PendingCount
-    {
-        get { lock (_gate) return _state.PendingEntries.Count; }
-    }
+    /// <summary>无锁原子读取待上传条数，绝不因后台采集扫描 SQLite/rollout 持有 _gate 而拖死 UI 线程。</summary>
+    public int PendingCount => Volatile.Read(ref _pendingCount);
 
     /// <summary>扫描本地最新 Codex 会话与失败 turn，将未上报的新增事件放入待上传队列。</summary>
     public CodexCollectionResult CollectNewEvents()
@@ -93,7 +95,12 @@ public sealed class CodexUsageCollector
             var pendingKeys = new HashSet<string>(_state.PendingEntries.Select(e => e.EventKey), StringComparer.Ordinal);
             int added = 0;
 
-            foreach (string filePath in EnumerateRecentRolloutFiles(minTimestampUtc))
+            string stateDb = Path.Combine(_codexHome, "state_5.sqlite");
+            var threadMeta = LoadThreadMetadata(stateDb);
+            var rolloutModelIndex = new RolloutModelIndex();
+            var recentRolloutFiles = EnumerateRecentRolloutFiles(minTimestampUtc).ToList();
+
+            foreach (string filePath in recentRolloutFiles)
             {
                 try
                 {
@@ -105,7 +112,7 @@ public sealed class CodexUsageCollector
                     if (_state.RolloutStamps.TryGetValue(relKey, out var prevStamp) && string.Equals(prevStamp, stamp, StringComparison.Ordinal))
                         continue;
 
-                    var extracted = ParseRolloutFile(filePath, minTimestampUtc);
+                    var extracted = ParseRolloutFile(filePath, minTimestampUtc, threadMeta, rolloutModelIndex);
                     foreach (var entry in extracted)
                     {
                         if (_uploadedSet.Contains(entry.EventKey) || !pendingKeys.Add(entry.EventKey))
@@ -125,7 +132,7 @@ public sealed class CodexUsageCollector
             // 补充采集 thread_history_1.sqlite 中的失败 turn（用于失败率与错误日志展示）
             try
             {
-                foreach (var failEntry in CollectFailedTurns(minTimestampUtc))
+                foreach (var failEntry in CollectFailedTurns(minTimestampUtc, threadMeta, rolloutModelIndex, recentRolloutFiles))
                 {
                     if (_uploadedSet.Contains(failEntry.EventKey) || !pendingKeys.Add(failEntry.EventKey))
                         continue;
@@ -144,6 +151,8 @@ public sealed class CodexUsageCollector
                 _state.PendingEntries.RemoveRange(0, _state.PendingEntries.Count - MaxPendingEntries);
                 dirty = true;
             }
+
+            Volatile.Write(ref _pendingCount, _state.PendingEntries.Count);
 
             if (dirty)
                 SaveStateLocked();
@@ -170,6 +179,7 @@ public sealed class CodexUsageCollector
             if (done.Count == 0) return;
 
             _state.PendingEntries.RemoveAll(e => done.Contains(e.EventKey));
+            Volatile.Write(ref _pendingCount, _state.PendingEntries.Count);
             foreach (var k in done)
             {
                 if (_uploadedSet.Add(k))
@@ -188,8 +198,18 @@ public sealed class CodexUsageCollector
 
     /// <summary>解析单个 Codex rollout 文件（支持 .jsonl 与 .jsonl.zst，流式逐行读取以降低大文件内存峰值）。</summary>
     internal List<SyncUsageEntryDto> ParseRolloutFile(string filePath, DateTimeOffset minTimestampUtc)
+        => ParseRolloutFile(filePath, minTimestampUtc, LoadThreadMetadata(Path.Combine(_codexHome, "state_5.sqlite")), null);
+
+    private List<SyncUsageEntryDto> ParseRolloutFile(
+        string filePath,
+        DateTimeOffset minTimestampUtc,
+        IReadOnlyDictionary<string, ThreadMeta>? threadMeta,
+        RolloutModelIndex? modelIndex)
     {
         var results = new List<SyncUsageEntryDto>();
+        modelIndex?.ScannedFiles.Add(filePath);
+        var fileThreadIds = ExtractRolloutThreadIds(Path.GetFileName(filePath));
+
         using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using Stream stream = filePath.EndsWith(".zst", StringComparison.OrdinalIgnoreCase)
             ? new DecompressionStream(fs)
@@ -199,7 +219,7 @@ public sealed class CodexUsageCollector
         string? sessionId = null;
         string? modelProvider = null;
         string? workspaceAccountId = null;
-        string currentModel = "codex";
+        string currentModel = "";
         string currentEffort = "";
         var turnTtftMs = new Dictionary<string, int>(StringComparer.Ordinal);
         var turnDurationMs = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -238,6 +258,9 @@ public sealed class CodexUsageCollector
                     modelProvider = GetString(payload, "model_provider") ?? modelProvider;
                     workspaceAccountId = GetString(payload, "account_id") ?? GetString(payload, "creator_account_id") ?? workspaceAccountId;
 
+                    if (modelIndex is not null && !string.IsNullOrWhiteSpace(modelProvider))
+                        modelIndex.RecordThreadMeta(sessionId, fileThreadIds, modelProvider, workspaceAccountId);
+
                     // 跳过非官方自定义代理会话（避免把曾经走 AI-Tool 网关或 magpie 的记录重复回传）
                     if (IsNonOfficialProvider(modelProvider))
                         return new List<SyncUsageEntryDto>();
@@ -258,6 +281,12 @@ public sealed class CodexUsageCollector
                         currentEffort = eff;
                     else if (GetString(payload, "effort") is { Length: > 0 } topEff)
                         currentEffort = topEff;
+
+                    if (modelIndex is not null && !string.IsNullOrWhiteSpace(currentModel))
+                    {
+                        string? ctxTurnId = GetString(payload, "turn_id");
+                        modelIndex.RecordTurnModel(ctxTurnId, sessionId, fileThreadIds, currentModel, currentEffort);
+                    }
 
                     if (hasLineTs)
                     {
@@ -403,7 +432,14 @@ public sealed class CodexUsageCollector
                     string turnId = GetString(payload, "turn_id") ?? "";
                     string threadId = GetString(payload, "thread_id") ?? GetString(payload, "session_id") ?? sessionId ?? "";
                     string responseId = GetString(payload, "response_id") ?? "";
-                    string recordModel = GetString(payload, "model") is { Length: > 0 } pm ? pm : currentModel;
+                    string recordModel = GetString(payload, "model") is { Length: > 0 } pm
+                        ? pm
+                        : (!string.IsNullOrWhiteSpace(currentModel)
+                            ? currentModel
+                            : LookupModelFromThreadMeta(threadMeta, threadId, sessionId, fileThreadIds));
+
+                    if (modelIndex is not null && !string.IsNullOrWhiteSpace(recordModel))
+                        modelIndex.RecordTurnModel(turnId, threadId, fileThreadIds, recordModel, currentEffort);
 
                     // 延迟加载当前会话在 logs_*.sqlite 中的毫秒级发包与首输出项时间戳（只读、约 2ms）
                     if (!logsTimingLoaded)
@@ -413,7 +449,7 @@ public sealed class CodexUsageCollector
                             logsTiming = LoadLogsTimingIndex(threadId, minTimestampUtc.AddMinutes(-15));
                     }
 
-                    if (total > 0)
+                    if (total > 0 && !string.IsNullOrWhiteSpace(recordModel))
                     {
                         int ordinal = GetInt(root, "ordinal");
                         string eventKey = !string.IsNullOrWhiteSpace(responseId)
@@ -693,14 +729,16 @@ public sealed class CodexUsageCollector
            || (itemType.Equals("message", StringComparison.OrdinalIgnoreCase)
                && role.Equals("assistant", StringComparison.OrdinalIgnoreCase));
 
-    private List<SyncUsageEntryDto> CollectFailedTurns(DateTimeOffset minTimestampUtc)
+    private List<SyncUsageEntryDto> CollectFailedTurns(
+        DateTimeOffset minTimestampUtc,
+        IReadOnlyDictionary<string, ThreadMeta> threadMeta,
+        RolloutModelIndex rolloutModelIndex,
+        IReadOnlyList<string> recentRolloutFiles)
     {
         var outList = new List<SyncUsageEntryDto>();
         string historyDb = Path.Combine(_codexHome, "thread_history_1.sqlite");
-        string stateDb = Path.Combine(_codexHome, "state_5.sqlite");
         if (!File.Exists(historyDb)) return outList;
 
-        var threadMeta = LoadThreadMetadata(stateDb);
         long minUnix = minTimestampUtc.ToUnixTimeSeconds();
 
         var csb = new SqliteConnectionStringBuilder
@@ -734,13 +772,58 @@ public sealed class CodexUsageCollector
             if (string.IsNullOrEmpty(threadId) || string.IsNullOrEmpty(turnId)) continue;
 
             threadMeta.TryGetValue(threadId, out var meta);
-            if (IsNonOfficialProvider(meta.ModelProvider)) continue;
+
+            // 若当前轮次尚无精确的 rollout turn_context 映射（例如该 rollout 文件因 stamp 未变本次被跳过，或为续写分段 threadId），
+            // 按需轻量扫描对应的 rollout 文件以获取精确到 turn_id 的真实模型、推理强度与 provider。
+            if (!rolloutModelIndex.TurnModels.ContainsKey(turnId))
+            {
+                EnsureRolloutModelScannedForThread(threadId, meta.RolloutPath, recentRolloutFiles, rolloutModelIndex);
+            }
+
+            string? provider = meta.ModelProvider;
+            if (string.IsNullOrWhiteSpace(provider) && rolloutModelIndex.ThreadProviders.TryGetValue(threadId, out var rp))
+                provider = rp;
+            if (IsNonOfficialProvider(provider)) continue;
 
             var ts = DateTimeOffset.FromUnixTimeSeconds(completedAt > 0 ? completedAt : startedAt);
             if (ts < minTimestampUtc) continue;
 
-            var acct = _switcher.ResolveAccountAt(ts, meta.CreatorAccountId);
+            string? accountHint = meta.CreatorAccountId;
+            if (string.IsNullOrWhiteSpace(accountHint) && rolloutModelIndex.ThreadAccounts.TryGetValue(threadId, out var ra))
+                accountHint = ra;
+
+            var acct = _switcher.ResolveAccountAt(ts, accountHint);
             if (acct is null || string.IsNullOrWhiteSpace(acct.AiToolAccountId)) continue;
+
+            // 模型解析优先级（严禁编造虚假的 "codex" 模型名污染统计）：
+            // 1. rollout 中该 turn_id 精确对应的 turn_context / token_usage_record 模型（精准处理会话中途切换模型）；
+            // 2. rollout 中该 threadId（含续写分段 ID）最近一次真实模型；
+            // 3. state_5.sqlite threads.model（已支持 id / rollout_path 分段 ID / 子线程父级回溯）；
+            // 4. 三者皆空则跳过该 0-token 异常 turn，绝不伪造 "codex"。
+            string? resolvedModel = null;
+            string resolvedEffort = meta.ReasoningEffort ?? "";
+            if (rolloutModelIndex.TurnModels.TryGetValue(turnId, out var turnInfo) && !string.IsNullOrWhiteSpace(turnInfo.Model))
+            {
+                resolvedModel = turnInfo.Model;
+                if (!string.IsNullOrWhiteSpace(turnInfo.Effort))
+                    resolvedEffort = turnInfo.Effort;
+            }
+            else if (rolloutModelIndex.ThreadLatestModels.TryGetValue(threadId, out var threadInfo) && !string.IsNullOrWhiteSpace(threadInfo.Model))
+            {
+                resolvedModel = threadInfo.Model;
+                if (!string.IsNullOrWhiteSpace(threadInfo.Effort))
+                    resolvedEffort = threadInfo.Effort;
+            }
+            else if (!string.IsNullOrWhiteSpace(meta.Model))
+            {
+                resolvedModel = meta.Model;
+            }
+
+            if (string.IsNullOrWhiteSpace(resolvedModel) || resolvedModel.Equals("codex", StringComparison.OrdinalIgnoreCase))
+            {
+                AppLog.Debug($"[codex-usage] 跳过缺少真实模型名的异常 turn（避免误报 codex）：thread={threadId}, turn={turnId}, status={rawStatus}");
+                continue;
+            }
 
             var (msg, httpCode) = ParseCodexTurnError(errJson);
             string mappedStatus = rawStatus.Equals("interrupted", StringComparison.OrdinalIgnoreCase)
@@ -755,7 +838,7 @@ public sealed class CodexUsageCollector
                 LinkedSiteId = acct.LinkedSiteId,
                 SessionId = threadId,
                 TurnId = turnId,
-                Model = string.IsNullOrWhiteSpace(meta.Model) ? "codex" : meta.Model!,
+                Model = resolvedModel,
                 Status = mappedStatus,
                 ErrorMessage = msg,
                 HttpStatusCode = httpCode,
@@ -766,7 +849,7 @@ public sealed class CodexUsageCollector
                 IsStreaming = true,
                 FirstTokenLatencyMs = 0,
                 TotalDurationMs = durationMs,
-                ReasoningEffort = meta.ReasoningEffort ?? "",
+                ReasoningEffort = resolvedEffort,
                 RequestedAt = ts.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
             });
         }
@@ -774,7 +857,179 @@ public sealed class CodexUsageCollector
         return outList;
     }
 
-    private readonly record struct ThreadMeta(string? ModelProvider, string? Model, string? ReasoningEffort, string? CreatorAccountId);
+    private readonly record struct ThreadMeta(
+        string? ModelProvider,
+        string? Model,
+        string? ReasoningEffort,
+        string? CreatorAccountId,
+        string? RolloutPath = null);
+
+    private sealed class RolloutModelIndex
+    {
+        public Dictionary<string, (string Model, string Effort)> TurnModels { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, (string Model, string Effort)> ThreadLatestModels { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> ThreadProviders { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, string> ThreadAccounts { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> ScannedFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public void RecordThreadMeta(string? sessionId, IReadOnlyList<string> fileThreadIds, string? provider, string? accountId)
+        {
+            if (!string.IsNullOrWhiteSpace(sessionId))
+            {
+                if (!string.IsNullOrWhiteSpace(provider)) ThreadProviders[sessionId] = provider;
+                if (!string.IsNullOrWhiteSpace(accountId)) ThreadAccounts[sessionId] = accountId;
+            }
+            foreach (string fid in fileThreadIds)
+            {
+                if (!string.IsNullOrWhiteSpace(provider)) ThreadProviders[fid] = provider;
+                if (!string.IsNullOrWhiteSpace(accountId)) ThreadAccounts[fid] = accountId;
+            }
+        }
+
+        public void RecordTurnModel(string? turnId, string? threadId, IReadOnlyList<string> fileThreadIds, string model, string effort)
+        {
+            if (string.IsNullOrWhiteSpace(model)) return;
+            var entry = (model.Trim(), effort?.Trim() ?? "");
+            if (!string.IsNullOrWhiteSpace(turnId))
+                TurnModels[turnId] = entry;
+            if (!string.IsNullOrWhiteSpace(threadId))
+                ThreadLatestModels[threadId] = entry;
+            foreach (string fid in fileThreadIds)
+                ThreadLatestModels[fid] = entry;
+        }
+    }
+
+    private static IReadOnlyList<string> ExtractRolloutThreadIds(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName))
+            return Array.Empty<string>();
+        var m = RolloutFileIdsRegex.Match(fileName);
+        if (!m.Success)
+            return Array.Empty<string>();
+        string body = m.Groups[1].Value;
+        var parts = body.Split('_', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return parts.Length > 0 ? parts : Array.Empty<string>();
+    }
+
+    private static string LookupModelFromThreadMeta(
+        IReadOnlyDictionary<string, ThreadMeta>? threadMeta,
+        string? threadId,
+        string? sessionId,
+        IReadOnlyList<string> fileThreadIds)
+    {
+        if (threadMeta is null || threadMeta.Count == 0) return "";
+        if (!string.IsNullOrWhiteSpace(threadId) && threadMeta.TryGetValue(threadId, out var m1) && !string.IsNullOrWhiteSpace(m1.Model))
+            return m1.Model!;
+        if (!string.IsNullOrWhiteSpace(sessionId) && threadMeta.TryGetValue(sessionId, out var m2) && !string.IsNullOrWhiteSpace(m2.Model))
+            return m2.Model!;
+        foreach (string fid in fileThreadIds)
+        {
+            if (threadMeta.TryGetValue(fid, out var m3) && !string.IsNullOrWhiteSpace(m3.Model))
+                return m3.Model!;
+        }
+        return "";
+    }
+
+    private static void EnsureRolloutModelScannedForThread(
+        string threadId,
+        string? knownRolloutPath,
+        IReadOnlyList<string> recentRolloutFiles,
+        RolloutModelIndex index)
+    {
+        if (!string.IsNullOrWhiteSpace(knownRolloutPath)
+            && File.Exists(knownRolloutPath)
+            && !index.ScannedFiles.Contains(knownRolloutPath))
+        {
+            ScanRolloutModelsOnly(knownRolloutPath, index);
+        }
+
+        foreach (string path in recentRolloutFiles)
+        {
+            if (index.ScannedFiles.Contains(path)) continue;
+            string name = Path.GetFileName(path);
+            if (name.Contains(threadId, StringComparison.OrdinalIgnoreCase))
+            {
+                ScanRolloutModelsOnly(path, index);
+            }
+        }
+    }
+
+    private static void ScanRolloutModelsOnly(string filePath, RolloutModelIndex index)
+    {
+        if (!index.ScannedFiles.Add(filePath)) return;
+        try
+        {
+            var fileThreadIds = ExtractRolloutThreadIds(Path.GetFileName(filePath));
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using Stream stream = filePath.EndsWith(".zst", StringComparison.OrdinalIgnoreCase)
+                ? new DecompressionStream(fs)
+                : fs;
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+
+            string? sessionId = null;
+            string currentModel = "";
+            string currentEffort = "";
+            string? line;
+            while ((line = reader.ReadLine()) is not null)
+            {
+                if (line.Length < 20) continue;
+                bool isInteresting = line.Contains("\"turn_context\"", StringComparison.Ordinal)
+                    || line.Contains("\"session_meta\"", StringComparison.Ordinal)
+                    || line.Contains("\"token_usage_record\"", StringComparison.Ordinal);
+                if (!isInteresting) continue;
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    var root = doc.RootElement;
+                    if (root.ValueKind != JsonValueKind.Object) continue;
+                    string type = GetString(root, "type") ?? "";
+                    if (!root.TryGetProperty("payload", out var payload) || payload.ValueKind != JsonValueKind.Object)
+                        continue;
+
+                    if (type == "session_meta")
+                    {
+                        sessionId = GetString(payload, "session_id") ?? GetString(payload, "id") ?? sessionId;
+                        string? provider = GetString(payload, "model_provider");
+                        string? acctId = GetString(payload, "account_id") ?? GetString(payload, "creator_account_id");
+                        index.RecordThreadMeta(sessionId, fileThreadIds, provider, acctId);
+                    }
+                    else if (type == "turn_context")
+                    {
+                        if (GetString(payload, "model") is { Length: > 0 } m)
+                            currentModel = m;
+                        if (payload.TryGetProperty("collaboration_mode", out var cm) && cm.ValueKind == JsonValueKind.Object
+                            && cm.TryGetProperty("settings", out var cs) && cs.ValueKind == JsonValueKind.Object)
+                        {
+                            if (GetString(cs, "model") is { Length: > 0 } cmModel)
+                                currentModel = cmModel;
+                            if (GetString(cs, "reasoning_effort") is { Length: > 0 } cmEffort)
+                                currentEffort = cmEffort;
+                        }
+                        if (GetString(payload, "reasoning_effort") is { Length: > 0 } eff)
+                            currentEffort = eff;
+                        else if (GetString(payload, "effort") is { Length: > 0 } topEff)
+                            currentEffort = topEff;
+
+                        if (!string.IsNullOrWhiteSpace(currentModel))
+                            index.RecordTurnModel(GetString(payload, "turn_id"), sessionId, fileThreadIds, currentModel, currentEffort);
+                    }
+                    else if (type == "token_usage_record")
+                    {
+                        string? recModel = GetString(payload, "model");
+                        string effectiveModel = !string.IsNullOrWhiteSpace(recModel) ? recModel! : currentModel;
+                        if (!string.IsNullOrWhiteSpace(effectiveModel))
+                        {
+                            string? tid = GetString(payload, "thread_id") ?? GetString(payload, "session_id") ?? sessionId;
+                            index.RecordTurnModel(GetString(payload, "turn_id"), tid, fileThreadIds, effectiveModel, currentEffort);
+                        }
+                    }
+                }
+                catch { /* ignore malformed line */ }
+            }
+        }
+        catch { /* ignore unreadable rollout */ }
+    }
 
     private static Dictionary<string, ThreadMeta> LoadThreadMetadata(string stateDbPath)
     {
@@ -790,19 +1045,86 @@ public sealed class CodexUsageCollector
             };
             using var conn = new SqliteConnection(csb.ToString());
             conn.Open();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT id, model_provider, model, reasoning_effort, creator_account_id FROM threads";
-            using var r = cmd.ExecuteReader();
-            while (r.Read())
+
+            bool hasRolloutPath = true;
+            using (var cmd = conn.CreateCommand())
             {
-                if (r.IsDBNull(0)) continue;
-                string id = r.GetString(0);
-                map[id] = new ThreadMeta(
-                    r.IsDBNull(1) ? null : r.GetString(1),
-                    r.IsDBNull(2) ? null : r.GetString(2),
-                    r.IsDBNull(3) ? null : r.GetString(3),
-                    r.IsDBNull(4) ? null : r.GetString(4));
+                cmd.CommandText = "SELECT id, model_provider, model, reasoning_effort, creator_account_id, rollout_path FROM threads";
+                SqliteDataReader? r = null;
+                try
+                {
+                    r = cmd.ExecuteReader();
+                }
+                catch (SqliteException)
+                {
+                    hasRolloutPath = false;
+                }
+
+                if (!hasRolloutPath)
+                {
+                    using var fallbackCmd = conn.CreateCommand();
+                    fallbackCmd.CommandText = "SELECT id, model_provider, model, reasoning_effort, creator_account_id FROM threads";
+                    r = fallbackCmd.ExecuteReader();
+                }
+
+                if (r is not null)
+                {
+                    using (r)
+                    {
+                        while (r.Read())
+                        {
+                            if (r.IsDBNull(0)) continue;
+                            string id = r.GetString(0);
+                            string? rolloutPath = hasRolloutPath && !r.IsDBNull(5) ? r.GetString(5) : null;
+                            var meta = new ThreadMeta(
+                                r.IsDBNull(1) ? null : r.GetString(1),
+                                r.IsDBNull(2) ? null : r.GetString(2),
+                                r.IsDBNull(3) ? null : r.GetString(3),
+                                r.IsDBNull(4) ? null : r.GetString(4),
+                                rolloutPath);
+                            map[id] = meta;
+
+                            // Codex 上下文压缩/滚动续写时会产生 rollout-...-<rootId>_<segmentId>.jsonl，
+                            // thread_history_1.sqlite 以 segmentId 入库，这里把文件名里的所有线程 ID 都映射到同一份元数据。
+                            if (!string.IsNullOrWhiteSpace(rolloutPath))
+                            {
+                                foreach (string aliasId in ExtractRolloutThreadIds(Path.GetFileName(rolloutPath)))
+                                    map.TryAdd(aliasId, meta);
+                            }
+                        }
+                    }
+                }
             }
+
+            // 若存在子代理派生关系（thread_spawn_edges），子线程缺少 model 时向上继承父线程元数据
+            try
+            {
+                using var edgeCmd = conn.CreateCommand();
+                edgeCmd.CommandText = "SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges";
+                using var er = edgeCmd.ExecuteReader();
+                while (er.Read())
+                {
+                    if (er.IsDBNull(0) || er.IsDBNull(1)) continue;
+                    string parentId = er.GetString(0);
+                    string childId = er.GetString(1);
+                    if (!map.TryGetValue(parentId, out var parentMeta)) continue;
+                    if (!map.TryGetValue(childId, out var childMeta))
+                    {
+                        map[childId] = parentMeta;
+                    }
+                    else if (string.IsNullOrWhiteSpace(childMeta.Model) && !string.IsNullOrWhiteSpace(parentMeta.Model))
+                    {
+                        map[childId] = childMeta with
+                        {
+                            Model = parentMeta.Model,
+                            ModelProvider = string.IsNullOrWhiteSpace(childMeta.ModelProvider) ? parentMeta.ModelProvider : childMeta.ModelProvider,
+                            ReasoningEffort = string.IsNullOrWhiteSpace(childMeta.ReasoningEffort) ? parentMeta.ReasoningEffort : childMeta.ReasoningEffort,
+                            CreatorAccountId = string.IsNullOrWhiteSpace(childMeta.CreatorAccountId) ? parentMeta.CreatorAccountId : childMeta.CreatorAccountId,
+                        };
+                    }
+                }
+            }
+            catch { /* 可选表不存在时忽略 */ }
         }
         catch { /* ignore */ }
         return map;
@@ -918,6 +1240,7 @@ public sealed class CodexUsageCollector
         {
             _state = new CodexSyncCursorState();
             _uploadedSet = new HashSet<string>(StringComparer.Ordinal);
+            Volatile.Write(ref _pendingCount, 0);
             if (!File.Exists(_cursorPath)) return;
             try
             {
@@ -929,6 +1252,7 @@ public sealed class CodexUsageCollector
                     _state.UploadedEventKeys ??= new List<string>();
                     _state.PendingEntries ??= new List<SyncUsageEntryDto>();
                     _uploadedSet = new HashSet<string>(_state.UploadedEventKeys, StringComparer.Ordinal);
+                    Volatile.Write(ref _pendingCount, _state.PendingEntries.Count);
                 }
             }
             catch

@@ -147,7 +147,9 @@ public sealed record OutboundProxyOptions(
                     UsesProxy: false);
 
             default:
-                var sysUri = SystemProxyResolver.ResolveForTarget(GoogleApiClientFactory.GoogleOAuthProbeUri);
+                // UI 预览绝不触发同步 WPAD/PAC 网络探测（Windows 默认开启 AutoDetect 时 HttpClient.DefaultProxy.GetProxy 可能阻塞数秒）；
+                // 仅执行微秒级环境变量 + WinINET 注册表读取。
+                var (sysUri, hasPacOrAuto) = SystemProxyResolver.ResolveForTargetFast(GoogleApiClientFactory.GoogleOAuthProbeUri);
                 if (sysUri is not null)
                 {
                     var display = $"{sysUri.Scheme}://{sysUri.Host}:{sysUri.Port}";
@@ -156,6 +158,14 @@ public sealed record OutboundProxyOptions(
                         $"自动跟随系统代理 {display}（系统代理关闭后自动切回直连）",
                         $"系统代理 {sysUri.Host}:{sysUri.Port}",
                         UsesProxy: true);
+                }
+                if (hasPacOrAuto)
+                {
+                    return new OutboundRouteDescription(
+                        "系统自动探测", "info",
+                        "已开启系统自动代理（PAC / WPAD），实际发起请求时自动适配；未命中规则时直连",
+                        "系统自动代理",
+                        UsesProxy: false);
                 }
                 return new OutboundRouteDescription(
                     "自动直连", "muted",
@@ -184,7 +194,11 @@ public sealed record OutboundProxyOptions(
 /// </summary>
 public static class SystemProxyResolver
 {
-    public static Uri? ResolveForTarget(Uri target)
+    /// <summary>
+    /// 纯本地毫秒级解析（仅查环境变量 + Windows WinINET 注册表，绝不发起同步 WPAD/PAC 网络探测），
+    /// 供 UI 预览与配置保存事件安全调用，杜绝界面线程假死。
+    /// </summary>
+    public static (Uri? ProxyUri, bool HasPacOrAutoDetect) ResolveForTargetFast(Uri target)
     {
         // 1. 环境变量优先（遵循业界通用惯例：HTTPS_PROXY / ALL_PROXY / HTTP_PROXY）
         var noProxy = GetEnv("NO_PROXY", "no_proxy");
@@ -194,20 +208,27 @@ public static class SystemProxyResolver
                 ? GetEnv("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy")
                 : GetEnv("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy");
             var envUri = ParseSingleProxyUri(envRaw);
-            if (envUri is not null) return envUri;
+            if (envUri is not null) return (envUri, false);
         }
 
-        // 2. Windows 实时读取当前用户 IE/WinINET 系统代理设置
+        // 2. Windows 实时读取当前用户 IE/WinINET 系统代理设置（纯本地配置读取，<0.2ms）
         if (OperatingSystem.IsWindows())
         {
             if (TryReadWindowsLiveProxy(target, out var winUri, out var hasPacOrAutoDetect))
-            {
-                if (winUri is not null) return winUri;
-                if (!hasPacOrAutoDetect) return null; // 系统代理已明确关闭，避免命中旧快照
-            }
+                return (winUri, hasPacOrAutoDetect);
         }
 
-        // 3. 回退 .NET DefaultProxy（覆盖 PAC / WPAD 或非 Windows 平台）
+        return (null, false);
+    }
+
+    public static Uri? ResolveForTarget(Uri target)
+    {
+        var (fastUri, hasPacOrAutoDetect) = ResolveForTargetFast(target);
+        if (fastUri is not null) return fastUri;
+        if (OperatingSystem.IsWindows() && !hasPacOrAutoDetect)
+            return null; // 系统代理已明确关闭，避免命中旧快照
+
+        // 3. 仅在后台实际网络请求且存在 PAC/WPAD（或非 Windows）时，才回退 .NET DefaultProxy
         try
         {
             var def = HttpClient.DefaultProxy;

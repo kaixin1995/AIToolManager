@@ -306,8 +306,11 @@ public partial class GoogleAiToolAccountsViewModel : ObservableObject, IDisposab
         StatusBannerText = $"正在安全申请 {row.DisplayName} 的最新凭据与独立设备指纹…";
         try
         {
-            // 1. 切换前先采集旧账号可能残留的本机 Antigravity 用量日志，确保精准归属
-            try { AppServices.GoogleUsageCollector?.CollectNewEvents(forceRefresh: true); } catch { }
+            // 1. 切换前先在后台线程采集旧账号可能残留的本机 Antigravity 用量日志（避免 SQLite 全库扫描卡死 UI）
+            await Task.Run(() =>
+            {
+                try { AppServices.GoogleUsageCollector?.CollectNewEvents(forceRefresh: true); } catch { }
+            });
 
             // 2. 向 AI-Tool 申请租约（默认开启桌面独占，原子停用 AI-Tool 代理池防双开封号；设备指纹以 AI-Tool 服务端为唯一权威）
             var lease = await AppServices.AiToolSyncClient.LeaseGoogleCredentialAsync(

@@ -118,6 +118,9 @@ public sealed class CodexLocalSwitchService
         LoadTimeline();
     }
 
+    public static int KillRunningCodexDesktopProcesses()
+        => WindowsCodexDesktopController.KillCodexDesktopProcesses();
+
     public string CodexHome => _codexHome;
     public string AuthJsonPath => Path.Combine(_codexHome, "auth.json");
     public string ConfigTomlPath => Path.Combine(_codexHome, "config.toml");
@@ -247,46 +250,56 @@ public sealed class CodexLocalSwitchService
         if (lease is null || string.IsNullOrWhiteSpace(lease.AccessToken))
             return new CodexSwitchResult(false, "租约凭据缺少 access_token", false, false, null, null);
 
-        Directory.CreateDirectory(_codexHome);
-
-        bool cleaned = false;
-        if (ensureOfficialConfig)
-            cleaned = EnsurePureOfficialConfig(out _);
-
-        string lastRefresh = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
-        var authDoc = new CodexAuthDotJson
+        // 文件清理、auth.json 原子写入与运行中进程枚举全部放到线程池执行，绝不阻塞 WPF UI 线程
+        var (writeOk, writeError, cleaned, desktopState) = await Task.Run(() =>
         {
-            AuthMode = "chatgpt",
-            OpenAiApiKey = null,
-            Tokens = new CodexAuthTokens
+            Directory.CreateDirectory(_codexHome);
+
+            bool didClean = false;
+            if (ensureOfficialConfig)
+                didClean = EnsurePureOfficialConfig(out _);
+
+            string lastRefresh = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
+            var authDoc = new CodexAuthDotJson
             {
-                IdToken = lease.IdToken ?? "",
-                AccessToken = lease.AccessToken,
-                RefreshToken = lease.RefreshToken ?? "",
-                AccountId = lease.AccountId,
-            },
-            LastRefresh = lastRefresh,
-        };
+                AuthMode = "chatgpt",
+                OpenAiApiKey = null,
+                Tokens = new CodexAuthTokens
+                {
+                    IdToken = lease.IdToken ?? "",
+                    AccessToken = lease.AccessToken,
+                    RefreshToken = lease.RefreshToken ?? "",
+                    AccountId = lease.AccountId,
+                },
+                LastRefresh = lastRefresh,
+            };
 
-        string json = JsonSerializer.Serialize(authDoc, PrettyJson);
-        AtomicFile.WriteText(AuthJsonPath, json);
+            string json = JsonSerializer.Serialize(authDoc, PrettyJson);
+            AtomicFile.WriteText(AuthJsonPath, json);
 
-        // 回读校验，确保持久化内容完整无截断
-        var verify = ReadCurrentAuth();
-        if (verify?.Tokens is null || !string.Equals(verify.Tokens.AccessToken, lease.AccessToken, StringComparison.Ordinal))
-            return new CodexSwitchResult(false, "写入 ~/.codex/auth.json 后回读校验失败", cleaned, false, null, null);
+            // 回读校验，确保持久化内容完整无截断
+            var verify = ReadCurrentAuth();
+            if (verify?.Tokens is null || !string.Equals(verify.Tokens.AccessToken, lease.AccessToken, StringComparison.Ordinal))
+                return (false, "写入 ~/.codex/auth.json 后回读校验失败", didClean, new CodexDesktopProcessState(false, false, null));
 
-        RecordTimelineEntry(new CodexTimelineEntry
-        {
-            SwitchedAtUtc = DateTimeOffset.UtcNow,
-            AiToolAccountId = lease.Id,
-            LinkedSiteId = lease.LinkedSiteId,
-            Email = lease.Email,
-            WorkspaceAccountId = lease.AccountId,
-            DisplayName = lease.DisplayName,
-            LastKnownRefreshToken = lease.RefreshToken,
-            LastKnownAccessToken = lease.AccessToken,
-        });
+            RecordTimelineEntry(new CodexTimelineEntry
+            {
+                SwitchedAtUtc = DateTimeOffset.UtcNow,
+                AiToolAccountId = lease.Id,
+                LinkedSiteId = lease.LinkedSiteId,
+                Email = lease.Email,
+                WorkspaceAccountId = lease.AccountId,
+                DisplayName = lease.DisplayName,
+                LastKnownRefreshToken = lease.RefreshToken,
+                LastKnownAccessToken = lease.AccessToken,
+            });
+
+            var state = _desktopController.Inspect();
+            return (true, (string?)null, didClean, state);
+        }, ct).ConfigureAwait(false);
+
+        if (!writeOk)
+            return new CodexSwitchResult(false, writeError ?? "写入 ~/.codex/auth.json 失败", cleaned, false, null, null);
 
         config.AiToolSync ??= new AiToolSyncConfig();
         config.AiToolSync.CurrentCodexAccountId = lease.Id;
@@ -299,7 +312,6 @@ public sealed class CodexLocalSwitchService
         // 若 Codex 仅隐藏驻留在系统托盘（主窗口已关闭），只静默清理后台旧会话而不主动弹窗把 Codex 拉到前台。
         bool relaunched = false;
         bool stoppedHiddenTray = false;
-        var desktopState = _desktopController.Inspect();
         if (restartRunningDesktopIfNeeded && desktopState.IsRunning)
         {
             if (desktopState.HasVisibleWindow)
@@ -442,9 +454,19 @@ public sealed class CodexLocalSwitchService
         }
     }
 
-    private sealed class WindowsCodexDesktopController : ICodexDesktopController
+    public sealed class WindowsCodexDesktopController : ICodexDesktopController
     {
         public static readonly WindowsCodexDesktopController Instance = new();
+
+        /// <summary>
+        /// 可选回调：返回当前运行中且允许强接管的本地监控桥端口（如 27890）。
+        /// 切号后自动重启 Codex Desktop 时，优先通过 MSIX AppExecutionAlias 注入代理参数与环境变量，
+        /// 防止重启后的客户端退回 Windows 系统代理（如 127.0.0.1:10808）。
+        /// </summary>
+        public static Func<int?>? HijackRelayPortProvider { get; set; }
+
+        private const string ChromiumBypassList = "localhost;127.0.0.1;[::1];<local>;10.0.0.0/8;172.16.0.0/12;192.168.0.0/16";
+        private const string EnvNoProxy = "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,*.local";
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
         private const uint GwOwner = 4;
@@ -498,7 +520,7 @@ public sealed class CodexLocalSwitchService
 
         public async Task<bool> StopBackgroundOnlyAsync(CancellationToken ct)
         {
-            int killed = KillCodexDesktopProcesses();
+            int killed = await Task.Run(KillCodexDesktopProcesses, ct).ConfigureAwait(false);
             if (killed > 0)
             {
                 await Task.Delay(300, ct).ConfigureAwait(false);
@@ -512,44 +534,104 @@ public sealed class CodexLocalSwitchService
         {
             try
             {
-                KillCodexDesktopProcesses();
+                await Task.Run(KillCodexDesktopProcesses, ct).ConfigureAwait(false);
                 await Task.Delay(800, ct).ConfigureAwait(false);
 
-                string? launchTarget = runningExe;
-                if (string.IsNullOrWhiteSpace(launchTarget) || !File.Exists(launchTarget))
+                return await Task.Run(() =>
                 {
-                    var disc = ClientDiscoveryService.Discover(config);
-                    launchTarget = disc.EffectiveCodexDesktop.PrimaryPath;
-                }
-                if (string.IsNullOrWhiteSpace(launchTarget)) return false;
-
-                string? aumid = ClientDiscoveryService.TryResolveMsixAppUserModelId(launchTarget);
-                if (!string.IsNullOrWhiteSpace(aumid))
-                {
-                    Process.Start(new ProcessStartInfo
+                    string? launchTarget = runningExe;
+                    if (string.IsNullOrWhiteSpace(launchTarget) || !File.Exists(launchTarget))
                     {
-                        FileName = "explorer.exe",
-                        Arguments = $"shell:AppsFolder\\{aumid}",
-                        UseShellExecute = true,
-                    });
-                    return true;
-                }
+                        var disc = ClientDiscoveryService.Discover(config);
+                        launchTarget = disc.EffectiveCodexDesktop.PrimaryPath;
+                    }
+                    if (string.IsNullOrWhiteSpace(launchTarget)) return false;
 
-                if (File.Exists(launchTarget))
-                {
-                    Process.Start(new ProcessStartInfo
+                    string? aumid = ClientDiscoveryService.TryResolveMsixAppUserModelId(launchTarget);
+                    int? hijackPort = HijackRelayPortProvider?.Invoke();
+                    string proxyArgs = hijackPort is int hp && hp > 0
+                        ? $"--proxy-server=\"http://127.0.0.1:{hp}\" --proxy-bypass-list=\"{ChromiumBypassList}\""
+                        : "";
+
+                    if (!string.IsNullOrWhiteSpace(aumid))
                     {
-                        FileName = launchTarget,
-                        UseShellExecute = true,
-                    });
-                    return true;
-                }
+                        // 优先经 MSIX AppExecutionAlias（如 chatgpt-desktop.exe）直接 CreateProcess 以注入代理环境变量与命令行参数
+                        if (hijackPort is int port && port > 0)
+                        {
+                            string? execAlias = ClientDiscoveryService.TryResolveMsixAppExecutionAlias(launchTarget);
+                            if (!string.IsNullOrWhiteSpace(execAlias))
+                            {
+                                try
+                                {
+                                    StartWithInjectedProxy(execAlias, proxyArgs, port);
+                                    AppLog.Info($"[codex-sync] 已通过 AppExecutionAlias 重启并强接管 Codex Desktop（监控桥 127.0.0.1:{port}）");
+                                    return true;
+                                }
+                                catch (Exception ex)
+                                {
+                                    AppLog.Warn($"[codex-sync] AppExecutionAlias 强接管启动受限（{ex.Message}），回退 AppsFolder 通道");
+                                }
+                            }
+                        }
+
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = "explorer.exe",
+                            Arguments = $"shell:AppsFolder\\{aumid}",
+                            UseShellExecute = true,
+                        });
+                        return true;
+                    }
+
+                    if (File.Exists(launchTarget))
+                    {
+                        if (hijackPort is int port && port > 0)
+                        {
+                            try
+                            {
+                                StartWithInjectedProxy(launchTarget, proxyArgs, port);
+                                return true;
+                            }
+                            catch { /* fall through to ShellExecute */ }
+                        }
+
+                        Process.Start(new ProcessStartInfo
+                        {
+                            FileName = launchTarget,
+                            UseShellExecute = true,
+                        });
+                        return true;
+                    }
+                    return false;
+                }, ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 AppLog.Warn($"[codex-sync] 重启 Codex Desktop 失败：{ex.Message}");
             }
             return false;
+        }
+
+        private static void StartWithInjectedProxy(string executablePath, string arguments, int port)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = executablePath,
+                Arguments = arguments,
+                WorkingDirectory = Path.GetDirectoryName(executablePath) ?? "",
+                UseShellExecute = false,
+            };
+            string httpUrl = $"http://127.0.0.1:{port}";
+            string socksUrl = $"socks5://127.0.0.1:{port}";
+            psi.Environment["HTTP_PROXY"] = httpUrl;
+            psi.Environment["HTTPS_PROXY"] = httpUrl;
+            psi.Environment["ALL_PROXY"] = socksUrl;
+            psi.Environment["http_proxy"] = httpUrl;
+            psi.Environment["https_proxy"] = httpUrl;
+            psi.Environment["all_proxy"] = socksUrl;
+            psi.Environment["NO_PROXY"] = EnvNoProxy;
+            psi.Environment["no_proxy"] = EnvNoProxy;
+            Process.Start(psi);
         }
 
         private static bool IsCodexDesktopExecutablePath(string? path)
@@ -582,7 +664,7 @@ public sealed class CodexLocalSwitchService
             return found;
         }
 
-        private static int KillCodexDesktopProcesses()
+        internal static int KillCodexDesktopProcesses()
         {
             int killed = 0;
             try

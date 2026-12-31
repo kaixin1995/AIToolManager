@@ -141,6 +141,7 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
     private readonly Action<CodexSyncWorkerStatus>? _workerStatusHandler;
     private int _disposed;
     private int _silentRefreshing;
+    private int _localStatusSeq;
 
     [ObservableProperty] private ObservableCollection<CodexAccountRowVm> _accounts = new();
     [ObservableProperty] private string _searchText = "";
@@ -198,34 +199,73 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
 
     public void RefreshLocalStatus()
     {
-        var cfgStatus = AppServices.CodexSwitcher?.InspectConfigStatus();
-        if (cfgStatus is not null)
-        {
-            IsOfficialConfigClean = cfgStatus.IsPureOfficial;
-            OfficialConfigStatusText = cfgStatus.IsPureOfficial
-                ? "✓ 本地配置：纯官方"
-                : $"⚠ 非官方配置（{cfgStatus.DetectedModelProvider ?? "custom"}）";
-        }
+        RefreshLocalSyncFields();
+        // 读取 ~/.codex/config.toml 与 auth.json 放到后台线程池，绝不阻塞 UI 线程
+        _ = RefreshLocalFilesAsync();
+    }
 
+    public async Task RefreshLocalStatusAsync()
+    {
+        RefreshLocalSyncFields();
+        await RefreshLocalFilesAsync();
+    }
+
+    private void RefreshLocalSyncFields()
+    {
         var sync = AppServices.Config?.AiToolSync;
-        var currentAuth = AppServices.CodexSwitcher?.ReadCurrentAuth();
         if (!string.IsNullOrWhiteSpace(sync?.CurrentCodexEmail))
         {
             CurrentActiveLabel = $"当前激活：{sync.CurrentCodexEmail}"
                 + (string.IsNullOrWhiteSpace(sync.CurrentCodexWorkspaceId) ? "" : $" ({sync.CurrentCodexWorkspaceId[..Math.Min(8, sync.CurrentCodexWorkspaceId.Length)]})");
         }
-        else if (currentAuth?.Tokens is not null && !string.IsNullOrWhiteSpace(currentAuth.Tokens.AccessToken))
-        {
-            CurrentActiveLabel = $"本机已有 auth.json 登录态（WS {currentAuth.Tokens.AccountId ?? "unknown"}）";
-        }
-        else
-        {
-            CurrentActiveLabel = "本机尚未登录 Codex 账号";
-        }
 
         var st = AppServices.CodexSyncWorker?.GetStatus();
         if (st is not null)
             ApplyWorkerStatus(st);
+    }
+
+    private async Task RefreshLocalFilesAsync()
+    {
+        var switcher = AppServices.CodexSwitcher;
+        if (switcher is null || Volatile.Read(ref _disposed) != 0) return;
+
+        int seq = Interlocked.Increment(ref _localStatusSeq);
+        var (cfgStatus, currentAuth) = await Task.Run(() =>
+        {
+            var cfg = switcher.InspectConfigStatus();
+            var auth = switcher.ReadCurrentAuth();
+            return (cfg, auth);
+        });
+        if (Volatile.Read(ref _disposed) != 0 || seq != Volatile.Read(ref _localStatusSeq))
+            return;
+
+        void Apply()
+        {
+            if (Volatile.Read(ref _disposed) != 0 || seq != Volatile.Read(ref _localStatusSeq)) return;
+            IsOfficialConfigClean = cfgStatus.IsPureOfficial;
+            OfficialConfigStatusText = cfgStatus.IsPureOfficial
+                ? "✓ 本地配置：纯官方"
+                : $"⚠ 非官方配置（{cfgStatus.DetectedModelProvider ?? "custom"}）";
+
+            var sync = AppServices.Config?.AiToolSync;
+            if (!string.IsNullOrWhiteSpace(sync?.CurrentCodexEmail))
+            {
+                CurrentActiveLabel = $"当前激活：{sync.CurrentCodexEmail}"
+                    + (string.IsNullOrWhiteSpace(sync.CurrentCodexWorkspaceId) ? "" : $" ({sync.CurrentCodexWorkspaceId[..Math.Min(8, sync.CurrentCodexWorkspaceId.Length)]})");
+            }
+            else if (currentAuth?.Tokens is not null && !string.IsNullOrWhiteSpace(currentAuth.Tokens.AccessToken))
+            {
+                CurrentActiveLabel = $"本机已有 auth.json 登录态（WS {currentAuth.Tokens.AccountId ?? "unknown"}）";
+            }
+            else
+            {
+                CurrentActiveLabel = "本机尚未登录 Codex 账号";
+            }
+        }
+
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) Apply();
+        else if (!dispatcher.HasShutdownStarted) await dispatcher.InvokeAsync(Apply);
     }
 
     [RelayCommand]
@@ -265,7 +305,7 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
         finally
         {
             IsLoading = false;
-            RefreshLocalStatus();
+            await RefreshLocalStatusAsync();
         }
     }
 
@@ -285,8 +325,11 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
         StatusBannerText = $"正在向 AI-Tool 申请 {row.DisplayName} 的最新凭据租约…";
         try
         {
-            // 先把切换前可能残留的本地用量日志采集入队，确保旧账号调用精确归属旧账号
-            try { AppServices.CodexUsageCollector?.CollectNewEvents(); } catch { }
+            // 先在后台线程采集切换前残留的本地用量日志（扫描 rollout / SQLite），绝不阻塞 UI 线程
+            await Task.Run(() =>
+            {
+                try { AppServices.CodexUsageCollector?.CollectNewEvents(); } catch { }
+            });
 
             var lease = await AppServices.AiToolSyncClient.LeaseCodexCredentialAsync(
                 sync.BaseUrl, token, sync.ClientId, row.Id, forceRefresh: false);
@@ -312,7 +355,6 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
             // 重新标记当前激活卡片
             var models = Accounts.Select(a => a.Model).ToList();
             RebuildRows(models);
-            RefreshLocalStatus();
 
             string msg = result.Message;
             if (!codexProxyOn)
@@ -331,7 +373,7 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
         finally
         {
             IsLoading = false;
-            RefreshLocalStatus();
+            await RefreshLocalStatusAsync();
         }
     }
 
@@ -442,7 +484,7 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
                 StatusBannerText = $"已连接 AI-Tool · 共 {initialList.Count} 个 Codex 账号（更新于 {DateTime.Now:HH:mm:ss}）";
             }
 
-            RefreshLocalStatus();
+            await RefreshLocalStatusAsync();
             return (ok, fail);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -461,10 +503,10 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    public void RestoreOfficialConfig()
+    public async Task RestoreOfficialConfigAsync()
     {
-        bool cleaned = AppServices.CodexSwitcher.EnsurePureOfficialConfig(out _);
-        RefreshLocalStatus();
+        bool cleaned = await Task.Run(() => AppServices.CodexSwitcher.EnsurePureOfficialConfig(out _));
+        await RefreshLocalStatusAsync();
         Toast?.Invoke(cleaned
             ? "已恢复 ~/.codex/config.toml 为纯官方配置（原文件已备份）"
             : "~/.codex/config.toml 当前已是纯官方配置");
@@ -478,7 +520,7 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
         try
         {
             var (uploaded, pending, err) = await AppServices.CodexSyncWorker.RunSyncOnceAsync(forceRefreshSources: true);
-            RefreshLocalStatus();
+            await RefreshLocalStatusAsync();
             Toast?.Invoke(string.IsNullOrWhiteSpace(err)
                 ? $"已同步本地 Codex 调用日志：本次入库 {uploaded} 条，待传 {pending} 条"
                 : $"日志同步异常：{err}（待传 {pending} 条）");

@@ -406,6 +406,15 @@ public class OutboundProxyTests
         var direct = Core.Accounts.GoogleApi.OutboundProxyOptions.FromConfig(cfg);
         Assert.Equal(Core.Accounts.GoogleApi.OutboundProxyMode.Direct, direct.Mode);
         Assert.Equal("强制直连", direct.DescribeEffectiveRoute().BadgeText);
+
+        // Fast 解析路径与 DescribeEffectiveRoute 必须在 UI 线程安全瞬时返回（不触发同步 WPAD 网络探测）
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        _ = Core.Accounts.GoogleApi.SystemProxyResolver.ResolveForTargetFast(new Uri("https://oauth2.googleapis.com/token"));
+        _ = sys.DescribeEffectiveRoute();
+        _ = up.DescribeEffectiveRoute();
+        _ = direct.DescribeEffectiveRoute();
+        sw.Stop();
+        Assert.True(sw.ElapsedMilliseconds < 500, $"快速系统代理解析耗时过长：{sw.ElapsedMilliseconds} ms");
     }
 
     [Theory]

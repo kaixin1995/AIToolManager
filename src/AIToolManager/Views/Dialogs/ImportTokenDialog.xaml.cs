@@ -27,7 +27,7 @@ public partial class ImportTokenDialog : Window
         };
     }
 
-    private void OnImportFromFile(object sender, RoutedEventArgs e)
+    private async void OnImportFromFile(object sender, RoutedEventArgs e)
     {
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
@@ -35,9 +35,11 @@ public partial class ImportTokenDialog : Window
             Title = "选择包含 Refresh Token 的备份文件",
         };
         if (dlg.ShowDialog() != true) return;
+        string fileName = dlg.FileName;
         try
         {
-            var content = System.IO.File.ReadAllText(dlg.FileName);
+            var content = await Task.Run(() => System.IO.File.ReadAllText(fileName));
+            if (!IsLoaded) return;
             TokenBox.Text = string.IsNullOrWhiteSpace(TokenBox.Text)
                 ? content
                 : TokenBox.Text + Environment.NewLine + content;

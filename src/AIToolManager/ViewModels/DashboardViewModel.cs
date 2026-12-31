@@ -220,61 +220,75 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         if (AppServices.AccountStore is null) return;
         try
         {
-            var accounts = await Task.Run(() => AppServices.AccountStore.ListAll());
-            var rowMap = accounts.ToDictionary(a => a.Id, a => new AccountRowVm(a));
-            TotalCount = accounts.Count;
-            HealthyCount = rowMap.Values.Count(r => r.StatusKind == "success");
+            var summary = await Task.Run(() =>
+            {
+                var accounts = AppServices.AccountStore.ListAll();
+                var rowMap = accounts.ToDictionary(a => a.Id, a => new AccountRowVm(a));
+                var map = accounts.ToDictionary(a => a.Id, a => a);
+                int total = accounts.Count;
+                int healthy = rowMap.Values.Count(r => r.StatusKind == "success");
+                int nextGen = rowMap.Values.Count(r => r.IsNextGenPlan);
+                var geminiPool = ComputePool(accounts, isClaude: false);
+                var claudePool = ComputePool(accounts, isClaude: true);
+
+                // 最优账号推荐（tier 权重 + 新模型套餐代际加分 + 账号优先级 + 5H与周配额综合余量 + LRU）
+                Account? best = null; double bestScore = double.MinValue;
+                foreach (var a in accounts)
+                {
+                    if (a.Disabled || a.HasSystemLock) continue;
+                    var caps = AccountCapabilityExtractor.Analyze(a);
+                    var effTier = caps.EffectiveTier;
+                    double tierScore = effTier switch { "ULTRA" => 2000, "PRO" => 1000, "ENTERPRISE" => 1000, _ => 0 };
+                    double weeklyQuota = AveragePoolPct(a);
+                    double fiveHourQuota = AverageFiveHourPct(a, weeklyQuota);
+                    double effectiveQuota = (fiveHourQuota * 0.6) + (weeklyQuota * 0.4);
+                    // 同为 PRO/ULTRA 时，优先推荐已解锁新一代模型（Gemini 4 / Claude 5.5）且 5H 与周配额均健康的账号
+                    double modelGenBonus = (caps.HasNextGenModels && fiveHourQuota > 15 && weeklyQuota > 15) ? 400 : 0;
+                    double priorityBonus = (100 - Math.Clamp(a.Priority, 1, 100)) * 2.0;
+                    double lruHours = Math.Min(100, Math.Max(0, (Account.NowSec() - a.LastUsed) / 3600.0));
+                    double score = tierScore + modelGenBonus + priorityBonus + effectiveQuota + lruHours;
+                    if (score > bestScore) { bestScore = score; best = a; }
+                }
+
+                string bestText = "暂无可用账号";
+                string bestSub = "请在「账号管理」页通过 OAuth 或 Token 添加账号";
+                string bestTier = "";
+                if (best is not null)
+                {
+                    var bestCaps = AccountCapabilityExtractor.Analyze(best);
+                    double wAvg = AveragePoolPct(best);
+                    double fAvg = AverageFiveHourPct(best, wAvg);
+                    bestText = best.DisplayName;
+                    bestTier = string.IsNullOrEmpty(bestCaps.PlanGenerationLabel)
+                        ? bestCaps.EffectiveTier
+                        : $"{bestCaps.EffectiveTier} · {bestCaps.PlanGenerationLabel}";
+                    var capTag = bestCaps.Badges.Count > 0 ? $"  ·  {string.Join(" / ", bestCaps.Badges.Select(b => b.Label))}" : "";
+                    bestSub = $"{best.Email}  ·  5H 均值 {fAvg:0}% / 周池均值 {wAvg:0}%{capTag}";
+                }
+
+                return (rowMap, map, total, healthy, nextGen, geminiPool, claudePool, best, bestText, bestSub, bestTier);
+            });
+
+            var rowMap = summary.rowMap;
+            var map = summary.map;
+            TotalCount = summary.total;
+            HealthyCount = summary.healthy;
             AbnormalCount = TotalCount - HealthyCount;
-            NextGenCount = rowMap.Values.Count(r => r.IsNextGenPlan);
+            NextGenCount = summary.nextGen;
 
-            GeminiPool = ComputePool(accounts, isClaude: false);
-            ClaudePool = ComputePool(accounts, isClaude: true);
+            GeminiPool = summary.geminiPool;
+            ClaudePool = summary.claudePool;
 
-            // 最优账号推荐（tier 权重 + 新模型套餐代际加分 + 账号优先级 + 5H与周配额综合余量 + LRU）
-            Account? best = null; double bestScore = double.MinValue;
-            foreach (var a in accounts)
-            {
-                if (a.Disabled || a.HasSystemLock) continue;
-                var caps = AccountCapabilityExtractor.Analyze(a);
-                var effTier = caps.EffectiveTier;
-                double tierScore = effTier switch { "ULTRA" => 2000, "PRO" => 1000, "ENTERPRISE" => 1000, _ => 0 };
-                double weeklyQuota = AveragePoolPct(a);
-                double fiveHourQuota = AverageFiveHourPct(a, weeklyQuota);
-                double effectiveQuota = (fiveHourQuota * 0.6) + (weeklyQuota * 0.4);
-                // 同为 PRO/ULTRA 时，优先推荐已解锁新一代模型（Gemini 4 / Claude 5.5）且 5H 与周配额均健康的账号
-                double modelGenBonus = (caps.HasNextGenModels && fiveHourQuota > 15 && weeklyQuota > 15) ? 400 : 0;
-                double priorityBonus = (100 - Math.Clamp(a.Priority, 1, 100)) * 2.0;
-                double lruHours = Math.Min(100, Math.Max(0, (Account.NowSec() - a.LastUsed) / 3600.0));
-                double score = tierScore + modelGenBonus + priorityBonus + effectiveQuota + lruHours;
-                if (score > bestScore) { bestScore = score; best = a; }
-            }
-            BestAccount = best;
-            BestAccountRow = best is not null && rowMap.TryGetValue(best.Id, out var bestRow) ? bestRow : null;
-            HasBestAccount = best is not null;
-            if (best is null)
-            {
-                BestAccountText = "暂无可用账号";
-                BestAccountSubtitle = "请在「账号管理」页通过 OAuth 或 Token 添加账号";
-                BestAccountTier = "";
-            }
-            else
-            {
-                var bestCaps = AccountCapabilityExtractor.Analyze(best);
-                double wAvg = AveragePoolPct(best);
-                double fAvg = AverageFiveHourPct(best, wAvg);
-                BestAccountText = best.DisplayName;
-                BestAccountTier = string.IsNullOrEmpty(bestCaps.PlanGenerationLabel)
-                    ? bestCaps.EffectiveTier
-                    : $"{bestCaps.EffectiveTier} · {bestCaps.PlanGenerationLabel}";
-                var capTag = bestCaps.Badges.Count > 0 ? $"  ·  {string.Join(" / ", bestCaps.Badges.Select(b => b.Label))}" : "";
-                BestAccountSubtitle = $"{best.Email}  ·  5H 均值 {fAvg:0}% / 周池均值 {wAvg:0}%{capTag}";
-            }
+            BestAccount = summary.best;
+            BestAccountRow = summary.best is not null && rowMap.TryGetValue(summary.best.Id, out var bestRow) ? bestRow : null;
+            HasBestAccount = summary.best is not null;
+            BestAccountText = summary.bestText;
+            BestAccountSubtitle = summary.bestSub;
+            BestAccountTier = summary.bestTier;
 
             // 客户端安装状态 + 当前账号配额快照（未安装端不误读共享凭据库）
             var (installed, classic, ide, agy) = await AppServices.SwitchService.DetectClientStatesAsync();
             ApplyInstalledClients(installed);
-
-            var map = accounts.ToDictionary(a => a.Id, a => a);
 
             ClassicAccount = IsClassicInstalled && classic is not null && map.TryGetValue(classic, out var cAcc) ? cAcc : null;
             IdeAccount = IsIdeInstalled && ide is not null && map.TryGetValue(ide, out var iAcc) ? iAcc : null;
@@ -588,33 +602,36 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     private void OpenExecutableDirectory(string? exePath)
     {
         if (string.IsNullOrWhiteSpace(exePath)) return;
-        try
+        var trimmed = exePath.Trim().Trim('"');
+        _ = Task.Run(() =>
         {
-            var trimmed = exePath.Trim().Trim('"');
-            if (System.IO.File.Exists(trimmed))
+            try
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                if (System.IO.File.Exists(trimmed))
                 {
-                    FileName = "explorer.exe",
-                    Arguments = $"/select,\"{trimmed}\"",
-                    UseShellExecute = true,
-                });
-                return;
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "explorer.exe",
+                        Arguments = $"/select,\"{trimmed}\"",
+                        UseShellExecute = true,
+                    });
+                    return;
+                }
+                var dir = System.IO.Path.GetDirectoryName(trimmed);
+                if (!string.IsNullOrEmpty(dir) && System.IO.Directory.Exists(dir))
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = dir,
+                        UseShellExecute = true,
+                    });
+                }
             }
-            var dir = System.IO.Path.GetDirectoryName(trimmed);
-            if (!string.IsNullOrEmpty(dir) && System.IO.Directory.Exists(dir))
+            catch (Exception ex)
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = dir,
-                    UseShellExecute = true,
-                });
+                Toast?.Invoke($"打开目录失败：{ex.Message}");
             }
-        }
-        catch (Exception ex)
-        {
-            Toast?.Invoke($"打开目录失败：{ex.Message}");
-        }
+        });
     }
 
     private (int DesktopCount, int DesktopPid, int LanguageServerCount, int IdeCount, int IdePid, int CliCount, int CliPid) _lastProcessSnapshot;

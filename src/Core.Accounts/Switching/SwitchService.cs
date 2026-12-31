@@ -136,9 +136,9 @@ public class SwitchService
         if (account.IsBanned)
             return new UnifiedSwitchResult(false, "账号已被封禁，无法切换", account.Id, empty, empty, empty);
 
-        // 1. 探测已安装客户端与运行态
-        var installed = await Task.Run(() => _env.DiscoverInstalled(_config), ct);
-        var running = await Task.Run(() => _env.DetectRunning(), ct);
+        // 1. 探测已安装客户端与运行态（全程脱离调用方同步上下文，绝不在 WPF UI 线程做 SQLite / 文件 / 进程拉起操作）
+        var installed = await Task.Run(() => _env.DiscoverInstalled(_config), ct).ConfigureAwait(false);
+        var running = await Task.Run(() => _env.DetectRunning(), ct).ConfigureAwait(false);
 
         bool hasClassic = installed.Classic.IsFound || running.ClassicRunning;
         bool hasIde = installed.Ide.IsFound || running.IdeRunning;
@@ -158,7 +158,7 @@ public class SwitchService
         }
 
         // 2. 失败点前置：先确保 token 有效，避免白白关闭正在运行的程序
-        var tokenState = await _refresher.EnsureFreshTokenWithStatusAsync(account, acc => Task.Run(() => _store.Save(acc)));
+        var tokenState = await _refresher.EnsureFreshTokenWithStatusAsync(account, acc => Task.Run(() => _store.Save(acc))).ConfigureAwait(false);
         if (!tokenState.Success)
         {
             var reason = tokenState.ConfirmedInvalidGrant
@@ -172,139 +172,144 @@ public class SwitchService
             bool wasClassicRunning = hasClassic && running.ClassicRunning;
             bool wasIdeRunning = hasIde && running.IdeRunning;
 
-            string? classicExe = FirstExisting(running.ClassicExePath, installed.Classic.PrimaryPath, _config.Paths.ClassicExecutable);
-            string? ideExe = FirstExisting(running.IdeExePath, installed.Ide.PrimaryPath, _config.Paths.IdeExecutable);
+            var (classicExe, ideExe) = await Task.Run(() => (
+                FirstExisting(running.ClassicExePath, installed.Classic.PrimaryPath, _config.Paths.ClassicExecutable),
+                FirstExisting(running.IdeExePath, installed.Ide.PrimaryPath, _config.Paths.IdeExecutable)
+            ), ct).ConfigureAwait(false);
 
             // 3. 先关闭当前正在运行的已安装客户端，彻底释放 state.vscdb 锁并防止退出钩子回写旧凭据
             bool closedAny = false;
             if (wasClassicRunning)
             {
-                await _env.CloseClientAsync(ideTarget: false, ct);
+                await _env.CloseClientAsync(ideTarget: false, ct).ConfigureAwait(false);
                 closedAny = true;
             }
             if (wasIdeRunning)
             {
-                await _env.CloseClientAsync(ideTarget: true, ct);
+                await _env.CloseClientAsync(ideTarget: true, ct).ConfigureAwait(false);
                 closedAny = true;
             }
             if (closedAny)
-                await _env.PostCloseSettleAsync(ct);
+                await _env.PostCloseSettleAsync(ct).ConfigureAwait(false);
 
-            // 4. 仅向已安装客户端写入凭据
-            var keyringPayload = KeyringStore.BuildPayload(account.Token);
-            bool keyringOk = _env.WriteKeyring(account.Token);
-            if (!keyringOk)
-                AppLog.Warn("系统凭据管理器写入失败（目标客户端可能读取不到新凭据）");
-
-            if (account.DeviceProfile is { } fp)
+            // 4-6. 凭据库写入、指纹落盘、进程重拉与索引持久化全部在线程池执行
+            return await Task.Run(() =>
             {
+                var keyringPayload = KeyringStore.BuildPayload(account.Token);
+                bool keyringOk = _env.WriteKeyring(account.Token);
+                if (!keyringOk)
+                    AppLog.Warn("系统凭据管理器写入失败（目标客户端可能读取不到新凭据）");
+
+                if (account.DeviceProfile is { } fp)
+                {
+                    if (hasClassic)
+                        _env.WriteDeviceFingerprint(_fingerprints, fp, _injector, classicExe);
+                    if (hasIde)
+                        _env.WriteDeviceFingerprint(_fingerprints, fp, _injector, ideExe);
+                }
+
+                var switched = new List<SwitchTarget>();
+                var failedTargets = new List<string>();
+                bool wroteFileCreds = false;
+
                 if (hasClassic)
-                    _env.WriteDeviceFingerprint(_fingerprints, fp, _injector, classicExe);
+                {
+                    bool dbOk = _env.WriteVscDb(classicExe, null, ideTarget: false, account, _injector);
+                    bool fileOk = _env.WriteFileCredentials(account.Token, keyringPayload);
+                    wroteFileCreds = true;
+                    if (dbOk || keyringOk || fileOk)
+                        switched.Add(SwitchTarget.Classic);
+                    else
+                        failedTargets.Add(TargetName(SwitchTarget.Classic));
+                }
+
                 if (hasIde)
-                    _env.WriteDeviceFingerprint(_fingerprints, fp, _injector, ideExe);
-            }
+                {
+                    bool dbOk = _env.WriteVscDb(ideExe, running.IdeUserDataDir, ideTarget: true, account, _injector);
+                    if (!wroteFileCreds)
+                        _env.WriteFileCredentials(account.Token, keyringPayload);
+                    if (dbOk || keyringOk)
+                        switched.Add(SwitchTarget.Ide);
+                    else
+                        failedTargets.Add(TargetName(SwitchTarget.Ide));
+                }
 
-            var switched = new List<SwitchTarget>();
-            var failedTargets = new List<string>();
-            bool wroteFileCreds = false;
+                if (hasCli)
+                {
+                    bool cliFileOk = _env.WriteAgyCli(account.Token, keyringPayload);
+                    if (keyringOk || cliFileOk)
+                        switched.Add(SwitchTarget.Agy);
+                    else
+                        failedTargets.Add(TargetName(SwitchTarget.Agy));
+                }
 
-            if (hasClassic)
-            {
-                bool dbOk = _env.WriteVscDb(classicExe, null, ideTarget: false, account, _injector);
-                bool fileOk = _env.WriteFileCredentials(account.Token, keyringPayload);
-                wroteFileCreds = true;
-                if (dbOk || keyringOk || fileOk)
-                    switched.Add(SwitchTarget.Classic);
+                if (switched.Count == 0)
+                {
+                    return new UnifiedSwitchResult(
+                        false,
+                        $"凭据写入全部失败（{string.Join("、", failedTargets)}）",
+                        account.Id, empty, empty, skipped);
+                }
+
+                // 5. 仅重新拉起切号前原本处于打开状态的程序（未打开的绝不自动打开）
+                var relaunched = new List<SwitchTarget>();
+                var relaunchFailed = new List<string>();
+                if (wasClassicRunning)
+                {
+                    if (_env.LaunchClient(classicExe)) relaunched.Add(SwitchTarget.Classic);
+                    else relaunchFailed.Add(TargetName(SwitchTarget.Classic));
+                }
+                if (wasIdeRunning)
+                {
+                    if (_env.LaunchClient(ideExe)) relaunched.Add(SwitchTarget.Ide);
+                    else relaunchFailed.Add(TargetName(SwitchTarget.Ide));
+                }
+
+                // 6. 落索引 + last_used + 配置记忆（仅记录本次实际切换的已安装端）
+                account.LastUsed = Account.NowSec();
+                _store.Save(account);
+                _store.SetCurrentAccount(
+                    classic: switched.Contains(SwitchTarget.Classic) ? account.Id : null,
+                    ide: switched.Contains(SwitchTarget.Ide) ? account.Id : null,
+                    agy: switched.Contains(SwitchTarget.Agy) ? account.Id : null);
+
+                if (switched.Contains(SwitchTarget.Classic)) _config.Switch.CurrentClassicAccountId = account.Id;
+                if (switched.Contains(SwitchTarget.Ide)) _config.Switch.CurrentIdeAccountId = account.Id;
+                if (switched.Contains(SwitchTarget.Agy)) _config.Switch.CurrentAgyAccountId = account.Id;
+
+                var switchedText = string.Join(" + ", switched.Select(TargetName));
+                string detail;
+                if (relaunched.Count > 0 && relaunchFailed.Count == 0)
+                {
+                    detail = $"已自动关闭并重新打开 {string.Join("、", relaunched.Select(TargetName))}";
+                }
+                else if (relaunched.Count > 0 && relaunchFailed.Count > 0)
+                {
+                    detail = $"已重新打开 {string.Join("、", relaunched.Select(TargetName))}；{string.Join("、", relaunchFailed)} 请手动打开";
+                }
+                else if (relaunchFailed.Count > 0)
+                {
+                    detail = $"已关闭 {string.Join("、", relaunchFailed)} 并写入新凭据，未能定位启动路径，请手动打开";
+                }
                 else
-                    failedTargets.Add(TargetName(SwitchTarget.Classic));
-            }
+                {
+                    detail = "对应客户端当前未运行，下次打开即生效";
+                }
 
-            if (hasIde)
-            {
-                bool dbOk = _env.WriteVscDb(ideExe, running.IdeUserDataDir, ideTarget: true, account, _injector);
-                if (!wroteFileCreds)
-                    _env.WriteFileCredentials(account.Token, keyringPayload);
-                if (dbOk || keyringOk)
-                    switched.Add(SwitchTarget.Ide);
-                else
-                    failedTargets.Add(TargetName(SwitchTarget.Ide));
-            }
+                if (failedTargets.Count > 0)
+                    detail += $"（部分失败：{string.Join("、", failedTargets)}）";
 
-            if (hasCli)
-            {
-                bool cliFileOk = _env.WriteAgyCli(account.Token, keyringPayload);
-                if (keyringOk || cliFileOk)
-                    switched.Add(SwitchTarget.Agy);
-                else
-                    failedTargets.Add(TargetName(SwitchTarget.Agy));
-            }
+                if (!string.IsNullOrWhiteSpace(account.Token.Scope)
+                    && !account.Token.Scope.Contains("aicode", StringComparison.OrdinalIgnoreCase))
+                {
+                    detail += "；⚠ 该账号令牌缺少 aicode 权限，新版 Antigravity 可能要求重新登录，请重新授权一次";
+                    AppLog.Warn($"[全端切号] 账号 {account.Email} OAuth Scope 缺少 https://www.googleapis.com/auth/aicode");
+                }
 
-            if (switched.Count == 0)
-            {
-                return new UnifiedSwitchResult(
-                    false,
-                    $"凭据写入全部失败（{string.Join("、", failedTargets)}）",
-                    account.Id, empty, empty, skipped);
-            }
-
-            // 5. 仅重新拉起切号前原本处于打开状态的程序（未打开的绝不自动打开）
-            var relaunched = new List<SwitchTarget>();
-            var relaunchFailed = new List<string>();
-            if (wasClassicRunning)
-            {
-                if (_env.LaunchClient(classicExe)) relaunched.Add(SwitchTarget.Classic);
-                else relaunchFailed.Add(TargetName(SwitchTarget.Classic));
-            }
-            if (wasIdeRunning)
-            {
-                if (_env.LaunchClient(ideExe)) relaunched.Add(SwitchTarget.Ide);
-                else relaunchFailed.Add(TargetName(SwitchTarget.Ide));
-            }
-
-            // 6. 落索引 + last_used + 配置记忆（仅记录本次实际切换的已安装端）
-            account.LastUsed = Account.NowSec();
-            _store.Save(account);
-            _store.SetCurrentAccount(
-                classic: switched.Contains(SwitchTarget.Classic) ? account.Id : null,
-                ide: switched.Contains(SwitchTarget.Ide) ? account.Id : null,
-                agy: switched.Contains(SwitchTarget.Agy) ? account.Id : null);
-
-            if (switched.Contains(SwitchTarget.Classic)) _config.Switch.CurrentClassicAccountId = account.Id;
-            if (switched.Contains(SwitchTarget.Ide)) _config.Switch.CurrentIdeAccountId = account.Id;
-            if (switched.Contains(SwitchTarget.Agy)) _config.Switch.CurrentAgyAccountId = account.Id;
-
-            var switchedText = string.Join(" + ", switched.Select(TargetName));
-            string detail;
-            if (relaunched.Count > 0 && relaunchFailed.Count == 0)
-            {
-                detail = $"已自动关闭并重新打开 {string.Join("、", relaunched.Select(TargetName))}";
-            }
-            else if (relaunched.Count > 0 && relaunchFailed.Count > 0)
-            {
-                detail = $"已重新打开 {string.Join("、", relaunched.Select(TargetName))}；{string.Join("、", relaunchFailed)} 请手动打开";
-            }
-            else if (relaunchFailed.Count > 0)
-            {
-                detail = $"已关闭 {string.Join("、", relaunchFailed)} 并写入新凭据，未能定位启动路径，请手动打开";
-            }
-            else
-            {
-                detail = "对应客户端当前未运行，下次打开即生效";
-            }
-
-            if (failedTargets.Count > 0)
-                detail += $"（部分失败：{string.Join("、", failedTargets)}）";
-
-            if (!string.IsNullOrWhiteSpace(account.Token.Scope)
-                && !account.Token.Scope.Contains("aicode", StringComparison.OrdinalIgnoreCase))
-            {
-                detail += "；⚠ 该账号令牌缺少 aicode 权限，新版 Antigravity 可能要求重新登录，请重新授权一次";
-                AppLog.Warn($"[全端切号] 账号 {account.Email} OAuth Scope 缺少 https://www.googleapis.com/auth/aicode");
-            }
-
-            var msg = $"已切换至 {account.DisplayName}（{switchedText}）· {detail}";
-            AppLog.Info($"[全端切号] {msg}");
-            return new UnifiedSwitchResult(true, msg, account.Id, switched, relaunched, skipped);
+                var msg = $"已切换至 {account.DisplayName}（{switchedText}）· {detail}";
+                AppLog.Info($"[全端切号] {msg}");
+                return new UnifiedSwitchResult(true, msg, account.Id, switched, relaunched, skipped);
+            }, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -329,7 +334,7 @@ public class SwitchService
             return new SwitchResult(false, "账号已被封禁，无法切换", target, account.Id);
 
         // 1. 先刷新 token（失败即中止，绝不破坏当前凭据；区分网络临时失败与凭据失效）
-        var tokenState = await _refresher.EnsureFreshTokenWithStatusAsync(account, acc => Task.Run(() => _store.Save(acc)));
+        var tokenState = await _refresher.EnsureFreshTokenWithStatusAsync(account, acc => Task.Run(() => _store.Save(acc))).ConfigureAwait(false);
         if (!tokenState.Success)
         {
             var reason = tokenState.ConfirmedInvalidGrant
@@ -340,7 +345,7 @@ public class SwitchService
 
         try
         {
-            var status = ProcessKiller.Detect();
+            var status = await Task.Run(() => ProcessKiller.Detect()).ConfigureAwait(false);
             var fallbackDesktop = _config.Proxy?.Targets?.DesktopPath;
             var ideExe = !string.IsNullOrWhiteSpace(_config.Paths.IdeExecutable)
                 ? _config.Paths.IdeExecutable
@@ -361,7 +366,8 @@ public class SwitchService
             }
 
             // 2. 首次写入凭据（失败点前置：全部失败立即中止）
-            var (writeOk, writeError) = WriteCredentialsForTarget(account, target, ideExe, classicExe, status.IdeUserDataDir);
+            var (writeOk, writeError) = await Task.Run(() =>
+                WriteCredentialsForTarget(account, target, ideExe, classicExe, status.IdeUserDataDir)).ConfigureAwait(false);
             if (!writeOk)
                 return new SwitchResult(false, writeError ?? "凭据写入失败", target, account.Id);
 
@@ -381,17 +387,18 @@ public class SwitchService
                 else
                 {
                     // 优先无感热切：先写凭据 → 精准杀目标 language_server/agy 子进程 → 二次补写防旧 token 回写 → 等待 supervisor 拉起
-                    var (killedCount, killedPids) = ProcessKiller.KillLanguageServerSubprocesses(isIde);
+                    var (killedCount, killedPids) = await Task.Run(() => ProcessKiller.KillLanguageServerSubprocesses(isIde)).ConfigureAwait(false);
                     bool hotSwitched = false;
 
                     if (killedCount > 0)
                     {
                         // 杀子进程后立刻二次补写（消除写凭据→杀进程几十毫秒窗口内旧子进程回写旧凭据的竞态）
-                        var (reOk, reErr) = WriteCredentialsForTarget(account, target, ideExe, classicExe, status.IdeUserDataDir);
+                        var (reOk, reErr) = await Task.Run(() =>
+                            WriteCredentialsForTarget(account, target, ideExe, classicExe, status.IdeUserDataDir)).ConfigureAwait(false);
                         if (!reOk)
                             AppLog.Warn($"[热切号] 杀子进程后二次补写失败（首次写入已就位）：{reErr}");
 
-                        bool respawned = await ProcessKiller.WaitForLanguageServerRespawnAsync(isIde, killedPids, timeoutSeconds: 12);
+                        bool respawned = await ProcessKiller.WaitForLanguageServerRespawnAsync(isIde, killedPids, timeoutSeconds: 12).ConfigureAwait(false);
                         if (respawned)
                         {
                             hotSwitched = true;
@@ -412,14 +419,15 @@ public class SwitchService
                     {
                         if (_config.Switch.AutoRestartOnHotSwitchFail)
                         {
-                            var launchExe = ResolveLaunchExe(isIde);
-                            await ProcessKiller.CloseTargetClientAsync(isIde);
+                            var launchExe = await Task.Run(() => ResolveLaunchExe(isIde)).ConfigureAwait(false);
+                            await ProcessKiller.CloseTargetClientAsync(isIde).ConfigureAwait(false);
                             // 关闭主进程后重新断言写入凭据，彻底消除客户端退出钩子回写陈旧 token
-                            var (afterCloseOk, afterCloseErr) = WriteCredentialsForTarget(account, target, ideExe, classicExe, status.IdeUserDataDir);
+                            var (afterCloseOk, afterCloseErr) = await Task.Run(() =>
+                                WriteCredentialsForTarget(account, target, ideExe, classicExe, status.IdeUserDataDir)).ConfigureAwait(false);
                             if (!afterCloseOk)
                                 AppLog.Warn($"[切号降级重启] 关进程后补写失败：{afterCloseErr}");
 
-                            bool launched = ProcessKiller.TryLaunchClient(launchExe);
+                            bool launched = await Task.Run(() => ProcessKiller.TryLaunchClient(launchExe)).ConfigureAwait(false);
                             modeNote = launched
                                 ? (killedCount > 0 ? "热切子进程未恢复，已自动重启客户端生效" : "未命中可热切子进程，已自动重启客户端生效")
                                 : "已关闭目标客户端并写入新凭据，请手动重新打开";
@@ -435,16 +443,19 @@ public class SwitchService
             }
 
             // 4. 落索引 + last_used + 配置记忆
-            account.LastUsed = Account.NowSec();
-            _store.Save(account);
-            _store.SetCurrentAccount(
-                classic: target == SwitchTarget.Classic ? account.Id : null,
-                ide: target == SwitchTarget.Ide ? account.Id : null,
-                agy: target == SwitchTarget.Agy ? account.Id : null);
+            await Task.Run(() =>
+            {
+                account.LastUsed = Account.NowSec();
+                _store.Save(account);
+                _store.SetCurrentAccount(
+                    classic: target == SwitchTarget.Classic ? account.Id : null,
+                    ide: target == SwitchTarget.Ide ? account.Id : null,
+                    agy: target == SwitchTarget.Agy ? account.Id : null);
 
-            if (target == SwitchTarget.Classic) _config.Switch.CurrentClassicAccountId = account.Id;
-            else if (target == SwitchTarget.Ide) _config.Switch.CurrentIdeAccountId = account.Id;
-            else if (target == SwitchTarget.Agy) _config.Switch.CurrentAgyAccountId = account.Id;
+                if (target == SwitchTarget.Classic) _config.Switch.CurrentClassicAccountId = account.Id;
+                else if (target == SwitchTarget.Ide) _config.Switch.CurrentIdeAccountId = account.Id;
+                else if (target == SwitchTarget.Agy) _config.Switch.CurrentAgyAccountId = account.Id;
+            }).ConfigureAwait(false);
 
             AppLog.Info($"切号成功：{account.DisplayName} → {target}（{modeNote}）");
             return new SwitchResult(true, $"已切换 {account.DisplayName} → {TargetName(target)}（{modeNote}）", target, account.Id);

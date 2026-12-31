@@ -22,6 +22,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     private bool _loading;
     private int _disposed;
     private int _discoverySeq;
+    private int _rulesPreviewSeq;
     private int _processPollTick;
     private ClientDiscoveryResult? _lastDiscovery;
     private AiProcessMonitorSnapshot? _lastProcessSnapshot;
@@ -356,12 +357,15 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             try
             {
                 var c = AppServices.Config.Proxy;
-                var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config, forceRefresh: true));
-                ApplyDiscoveryResult(discovery);
                 var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
-                var composed = ProxyRuleComposer.Compose(c, discovery, selfPath, AppServices.Config.QuickLaunch);
-                var handle = composed.Handle.Select(r => r.Pattern).ToList();
-                var bypass = composed.Bypass.Select(r => r.Pattern).ToList();
+                var (discovery, composed, handle, bypass) = await Task.Run(() =>
+                {
+                    var d = ClientDiscoveryService.Discover(AppServices.Config, forceRefresh: true);
+                    var comp = ProxyRuleComposer.Compose(c, d, selfPath, AppServices.Config.QuickLaunch);
+                    return (d, comp, comp.Handle.Select(r => r.Pattern).ToList(), comp.Bypass.Select(r => r.Pattern).ToList());
+                });
+                ApplyDiscoveryResult(discovery, skipRulesRebuild: true);
+                ApplyComposedRulesPreview(composed);
                 if (handle.Count > 0)
                 {
                     var upstream = new UpstreamSettings(c.Upstream.Host, c.Upstream.Port, c.Upstream.Username, c.Upstream.Password, c.Upstream.Type);
@@ -432,12 +436,15 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
                     try
                     {
                         var c = AppServices.Config.Proxy;
-                        var discovery = await Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config, forceRefresh: true));
-                        ApplyDiscoveryResult(discovery);
                         var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
-                        var composed = ProxyRuleComposer.Compose(c, discovery, selfPath, AppServices.Config.QuickLaunch);
-                        var handle = composed.Handle.Select(r => r.Pattern).ToList();
-                        var bypass = composed.Bypass.Select(r => r.Pattern).ToList();
+                        var (discovery, composed, handle, bypass) = await Task.Run(() =>
+                        {
+                            var d = ClientDiscoveryService.Discover(AppServices.Config, forceRefresh: true);
+                            var comp = ProxyRuleComposer.Compose(c, d, selfPath, AppServices.Config.QuickLaunch);
+                            return (d, comp, comp.Handle.Select(r => r.Pattern).ToList(), comp.Bypass.Select(r => r.Pattern).ToList());
+                        });
+                        ApplyDiscoveryResult(discovery, skipRulesRebuild: true);
+                        ApplyComposedRulesPreview(composed);
 
                         if (handle.Count == 0)
                         {
@@ -794,14 +801,14 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             RuleSets = new ObservableCollection<RuleSetConfig>(c.RuleSets);
             SelectedRuleSet = c.RuleSets.FirstOrDefault(r => r.Id == c.ActiveRuleSetId) ?? c.RuleSets.FirstOrDefault();
 
-            NativeReady = GetMissingNativeBinaries().Count == 0;
+            NativeReady = AppServices.NativeBinariesPresent;
             NativeStatusText = NativeReady
                 ? "netfilter2 原生驱动就绪"
-                : $"缺少原生组件（{string.Join(" / ", GetMissingNativeBinaries())}）：请放入 bin\\";
+                : "正在检查原生组件…";
 
             if (AppServices.Proxy is not null)
             {
-                OnStateChanged(AppServices.Proxy.State);
+                ApplyProxyStateUi(AppServices.Proxy.State);
                 ProxyHealthText = AppServices.Proxy.HealthMessage;
             }
         }
@@ -812,33 +819,48 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
         RefreshSelfRoutePreview();
         RefreshUpstreamBrief();
-        RefreshAccountTraffic();
         RefreshTargetComputedStates();
+        _ = RefreshNativeStatusAsync();
+        _ = RefreshAccountTrafficAsync();
         _ = RunDiscoveryAsync(forceRefresh: false);
         _ = RefreshRunningProcessesAsync();
     }
 
+    private async Task RefreshNativeStatusAsync()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        var missing = await Task.Run(GetMissingNativeBinaries);
+        if (Volatile.Read(ref _disposed) != 0) return;
+        NativeReady = missing.Count == 0;
+        NativeStatusText = NativeReady
+            ? "netfilter2 原生驱动就绪"
+            : $"缺少原生组件（{string.Join(" / ", missing)}）：请放入 bin\\";
+    }
+
     [RelayCommand]
-    public void RefreshAccountTraffic()
+    public async Task RefreshAccountTrafficAsync()
     {
         int days = AppServices.Config?.General?.EffectiveDataRetentionDays ?? 30;
         AccountTrafficTitle = $"按账号流量明细（保留期 {days} 天）";
-        AccountTrafficRows.Clear();
         if (AppServices.TrafficHistory is null)
         {
+            AccountTrafficRows.Clear();
             HasAccountTrafficHistory = false;
             return;
         }
-        var items = AppServices.TrafficHistory.GetAccountSummaries(days);
-        foreach (var item in items)
+        var rows = await Task.Run(() =>
         {
-            AccountTrafficRows.Add(new AccountTrafficRowVm(
+            var items = AppServices.TrafficHistory.GetAccountSummaries(days);
+            return items.Select(item => new AccountTrafficRowVm(
                 item.AccountEmail,
                 $"↑ {TrafficStatsService.FormatBytesStatic(item.TotalUpBytes)}",
                 $"↓ {TrafficStatsService.FormatBytesStatic(item.TotalDownBytes)}",
                 $"合计 {TrafficStatsService.FormatBytesStatic(item.TotalBytes)}",
-                $"{item.ActiveDays} 天"));
-        }
+                $"{item.ActiveDays} 天")).ToList();
+        });
+        if (Volatile.Read(ref _disposed) != 0) return;
+        AccountTrafficRows.Clear();
+        foreach (var row in rows) AccountTrafficRows.Add(row);
         HasAccountTrafficHistory = AccountTrafficRows.Count > 0;
     }
 
@@ -933,7 +955,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         catch { /* ignore */ }
     }
 
-    private void ApplyDiscoveryResult(ClientDiscoveryResult discovery)
+    private void ApplyDiscoveryResult(ClientDiscoveryResult discovery, bool skipRulesRebuild = false)
     {
         _lastDiscovery = discovery;
 
@@ -943,7 +965,8 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
         _codexCliTarget.ApplyDiscovery(discovery.EffectiveCodexCli);
 
         RefreshTargetComputedStates();
-        RebuildComposedRulesPreview();
+        if (!skipRulesRebuild)
+            RebuildComposedRulesPreview();
     }
 
     private void RefreshTargetComputedStates()
@@ -1018,7 +1041,9 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     private async Task LaunchTargetAsync(ProxyTargetCardVm? card)
     {
         if (card is null) return;
-        if (string.IsNullOrWhiteSpace(card.PrimaryExePath) || !File.Exists(card.PrimaryExePath))
+        string? primaryExe = card.PrimaryExePath;
+        bool exists = !string.IsNullOrWhiteSpace(primaryExe) && await Task.Run(() => File.Exists(primaryExe));
+        if (!exists)
         {
             Toast?.Invoke($"{card.Name} 未定位到可执行文件，请先点击「浏览」指定路径");
             return;
@@ -1026,7 +1051,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
         await ClientLauncherService.LaunchClientAsync(
             displayName: card.Name,
-            exePath: card.PrimaryExePath,
+            exePath: primaryExe,
             isCli: card.IsCli,
             requireProxyGuard: card.IsEnabled,
             startProxyAsync: StartAsync,
@@ -1040,33 +1065,37 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
     private void OpenTargetFolder(ProxyTargetCardVm? card)
     {
         if (card is null || string.IsNullOrWhiteSpace(card.PrimaryExePath)) return;
-        try
+        string rawPath = card.PrimaryExePath;
+        _ = Task.Run(() =>
         {
-            var trimmed = card.PrimaryExePath.Trim().Trim('"');
-            if (File.Exists(trimmed))
+            try
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                var trimmed = rawPath.Trim().Trim('"');
+                if (File.Exists(trimmed))
                 {
-                    FileName = "explorer.exe",
-                    Arguments = $"/select,\"{trimmed}\"",
-                    UseShellExecute = true,
-                });
-                return;
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "explorer.exe",
+                        Arguments = $"/select,\"{trimmed}\"",
+                        UseShellExecute = true,
+                    });
+                    return;
+                }
+                var dir = Directory.Exists(trimmed) ? trimmed : Path.GetDirectoryName(trimmed);
+                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = dir,
+                        UseShellExecute = true,
+                    });
+                }
             }
-            var dir = Directory.Exists(trimmed) ? trimmed : Path.GetDirectoryName(trimmed);
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            catch (Exception ex)
             {
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = dir,
-                    UseShellExecute = true,
-                });
+                Application.Current?.Dispatcher.BeginInvoke(() => Toast?.Invoke($"打开目录失败：{ex.Message}"));
             }
-        }
-        catch (Exception ex)
-        {
-            Toast?.Invoke($"打开目录失败：{ex.Message}");
-        }
+        });
     }
 
     private void SyncTargetsToConfig()
@@ -1107,9 +1136,26 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
             _ = RunDiscoveryAsync(forceRefresh: false);
             return;
         }
+        var cfg = AppServices.Config;
+        var discovery = _lastDiscovery;
         var selfPath = AppPaths.ExecutablePath ?? AppPaths.AppBaseDirectory;
-        var composed = ProxyRuleComposer.Compose(AppServices.Config.Proxy, _lastDiscovery, selfPath, AppServices.Config.QuickLaunch);
-        ApplyComposedRulesPreview(composed);
+        int seq = Interlocked.Increment(ref _rulesPreviewSeq);
+        _ = Task.Run(() => ProxyRuleComposer.Compose(cfg.Proxy, discovery, selfPath, cfg.QuickLaunch))
+            .ContinueWith(t =>
+            {
+                if (t.IsFaulted || Volatile.Read(ref _disposed) != 0 || seq != Volatile.Read(ref _rulesPreviewSeq))
+                    return;
+                var composed = t.Result;
+                var dispatcher = Application.Current?.Dispatcher;
+                if (dispatcher is null || dispatcher.CheckAccess())
+                    ApplyComposedRulesPreview(composed);
+                else
+                    _ = dispatcher.BeginInvoke(() =>
+                    {
+                        if (Volatile.Read(ref _disposed) == 0 && seq == Volatile.Read(ref _rulesPreviewSeq))
+                            ApplyComposedRulesPreview(composed);
+                    });
+            }, TaskScheduler.Default);
     }
 
     private void ApplyComposedRulesPreview(ComposedProxyRules composed)
@@ -1329,7 +1375,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
 
             if (prep.discovery is not null)
             {
-                ApplyDiscoveryResult(prep.discovery);
+                ApplyDiscoveryResult(prep.discovery, skipRulesRebuild: prep.composed is not null);
                 if (prep.composed is not null)
                     ApplyComposedRulesPreview(prep.composed);
             }
@@ -1405,7 +1451,7 @@ public partial class ProxyViewModel : ObservableObject, IDisposable
                 AppServices.TrafficHistory?.Flush(retentionDays);
                 AppServices.Proxy.Stop();
             });
-            RefreshAccountTraffic();
+            await RefreshAccountTrafficAsync();
             Toast?.Invoke("进程代理已停止");
         }
         catch (Exception ex)

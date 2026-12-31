@@ -150,6 +150,7 @@ public partial class PricingViewModel : ObservableObject
     [ObservableProperty] private bool _isLoadingSessions;
     private bool _suppressWrites;
     private int _sessionLoad;
+    private int _ratesLoad;
 
     public bool IsOverviewTab => ActiveTab == "overview";
     public bool IsSessionsTab => ActiveTab == "sessions";
@@ -204,7 +205,7 @@ public partial class PricingViewModel : ObservableObject
             ReloadFromSettings();
             return;
         }
-        ReloadRates();
+        await ReloadRatesAsync();
         _ = LoadSummaryAsync();
         _ = LoadSessionsAsync();
     }
@@ -212,9 +213,9 @@ public partial class PricingViewModel : ObservableObject
     public void Refresh()
     {
         ReloadFromSettings();
-        ReloadRates();
+        var ratesTask = ReloadRatesAsync();
         _ = LoadSummaryAsync();
-        _ = LoadSessionsAsync();
+        _ = LoadSessionsAsync(ratesTask);
     }
 
     [RelayCommand]
@@ -247,27 +248,36 @@ public partial class PricingViewModel : ObservableObject
     /// <summary>当前定价口径；增强功能没有初始化成功时按"正式标准价"显示。</summary>
     private static string CurrentPricingMode() => AppServices.EnhancementSettings?.Get().PricingMode ?? "standard";
 
-    private void ReloadRates()
+    private async Task ReloadRatesAsync()
     {
-        if (AppServices.EnhancementRpc is null)
+        int load = Interlocked.Increment(ref _ratesLoad);
+        var rpc = AppServices.EnhancementRpc;
+        if (rpc is null)
         {
             // 增强功能没能初始化（多半是数据目录写不进去）：这一页只给出说明，不影响账号与进程代理
             Rates.Clear();
             StatusText = "增强功能没有初始化成功，暂时读不到单价表；重启本软件后仍然如此的话，请到「运行日志」里查看原因。";
             return;
         }
-        JsonObject pricing = AppServices.EnhancementRpc.GetPricing();
+
         string mode = CurrentPricingMode();
         string today = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 
-        var rows = new List<PricingRateVm>();
-        foreach (var node in pricing["rates"]!.AsArray())
+        var (rows, statusText) = await Task.Run(() =>
         {
-            if (node is not JsonObject rate) continue;
-            rows.Add(BuildRate(rate, mode, today));
-        }
+            JsonObject pricing = rpc.GetPricing();
+            var list = new List<PricingRateVm>();
+            foreach (var node in pricing["rates"]!.AsArray())
+            {
+                if (node is not JsonObject rate) continue;
+                list.Add(BuildRate(rate, mode, today));
+            }
+            return (list, BuildStatus(pricing, mode != "standard"));
+        });
+
+        if (load != Volatile.Read(ref _ratesLoad)) return;
         Rates = new ObservableCollection<PricingRateVm>(rows);
-        StatusText = BuildStatus(pricing, mode != "standard");
+        StatusText = statusText;
     }
 
     /// <summary>
@@ -327,7 +337,7 @@ public partial class PricingViewModel : ObservableObject
         try
         {
             await AppServices.EnhancementRpc.RefreshPricingAsync();
-            ReloadRates();
+            await ReloadRatesAsync();
             _ = LoadSummaryAsync();
             _ = LoadSessionsAsync();
         }
@@ -429,7 +439,7 @@ public partial class PricingViewModel : ObservableObject
         }
     }
 
-    private async Task LoadSessionsAsync()
+    private async Task LoadSessionsAsync(Task? waitBeforeFinish = null)
     {
         int load = ++_sessionLoad;
         if (AppServices.EnhancementRpc is null)
@@ -447,6 +457,8 @@ public partial class PricingViewModel : ObservableObject
             int limit = int.TryParse(SelectedSessionLimit?.Value, out var parsedLimit) ? parsedLimit : 12;
             string? account = SelectedSummaryAccount?.Value;
             List<SessionUsageRow> rows = await AppServices.EnhancementRpc.GetRecentSessionUsageAsync(limit, account);
+            if (waitBeforeFinish is not null)
+                await waitBeforeFinish;
             if (load != _sessionLoad) return;
             Sessions = new ObservableCollection<SessionUsageVm>(
                 rows.OrderByDescending(row => row.UpdatedAt).Select(row => new SessionUsageVm(row)));

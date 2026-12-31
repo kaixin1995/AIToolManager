@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.IO;
 using System.Reflection;
@@ -53,6 +54,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly Action<ProxyState>? _proxyStateHandler;
     private readonly Action<string>? _proxyHealthHandler;
     private readonly Action<EnhancementStatus>? _enhancementStatusHandler;
+    private readonly ConcurrentDictionary<string, bool> _customPathExistsCache = new(StringComparer.OrdinalIgnoreCase);
     private int _disposed;
 
     public DashboardViewModel Dashboard { get; }
@@ -477,13 +479,31 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (AppServices.Config is null) return;
         var installedTask = Task.Run(() => ClientDiscoveryService.DiscoverInstalledClients(AppServices.Config, forceRefresh));
         var multiAiTask = Task.Run(() => ClientDiscoveryService.Discover(AppServices.Config, forceRefresh));
-        await Task.WhenAll(installedTask, multiAiTask);
+        var customPathsTask = Task.Run(() => ProbeCustomQuickLaunchPaths(AppServices.Config.QuickLaunch));
+        await Task.WhenAll(installedTask, multiAiTask, customPathsTask);
 
         var installed = await installedTask;
         var multiAi = await multiAiTask;
         ApplyInstalledClients(installed);
         ApplyExtraAiClients(multiAi);
         Dashboard.ApplyInstalledClients(installed);
+    }
+
+    private void ProbeCustomQuickLaunchPaths(QuickLaunchConfig? ql)
+    {
+        if (ql?.Brands is null) return;
+        foreach (var brand in ql.Brands)
+        {
+            if (brand.Items is null) continue;
+            foreach (var it in brand.Items)
+            {
+                if (string.IsNullOrWhiteSpace(it.ExecutablePath)) continue;
+                var trimmed = it.ExecutablePath.Trim().Trim('"');
+                if (trimmed.Length == 0) continue;
+                try { _customPathExistsCache[trimmed] = File.Exists(trimmed); }
+                catch { _customPathExistsCache[trimmed] = false; }
+            }
+        }
     }
 
     public void ApplyExtraAiClients(ClientDiscoveryResult discovery)
@@ -556,17 +576,35 @@ public partial class MainViewModel : ObservableObject, IDisposable
         AppServices.Config.QuickLaunch.EnsureInitialized();
         AppServices.SaveConfigInBackground();
         RebuildQuickLaunchBrands();
+        _ = Task.Run(() =>
+        {
+            ProbeCustomQuickLaunchPaths(updated);
+            if (Volatile.Read(ref _disposed) == 0)
+                Application.Current?.Dispatcher.BeginInvoke(RebuildQuickLaunchBrands);
+        });
         ProxyVm.Refresh();
         Toast?.Invoke($"快速启动配置已保存（共 {updated.Brands.Count(b => b.Visible)} 个侧栏品牌卡片）");
     }
 
     private (string? Path, bool IsInstalled, string UnavailableTip) ResolveQuickLaunchItemPath(QuickLaunchItemConfig item)
     {
-        // 若用户显式填写了路径，优先采用该路径
+        // 若用户显式填写了路径，优先采用缓存存在性结果，避免在 UI 线程同步调用 File.Exists 触发慢盘/网络盘阻塞
         if (!string.IsNullOrWhiteSpace(item.ExecutablePath))
         {
             var trimmed = item.ExecutablePath.Trim().Trim('"');
-            bool exists = File.Exists(trimmed);
+            if (!_customPathExistsCache.TryGetValue(trimmed, out bool exists))
+            {
+                exists = true;
+                _ = Task.Run(() =>
+                {
+                    bool actual;
+                    try { actual = File.Exists(trimmed); }
+                    catch { actual = false; }
+                    _customPathExistsCache[trimmed] = actual;
+                    if (!actual && Volatile.Read(ref _disposed) == 0)
+                        Application.Current?.Dispatcher.BeginInvoke(RebuildQuickLaunchBrands);
+                });
+            }
             return (trimmed, exists, exists ? "" : $"指定路径不存在：{trimmed}");
         }
 

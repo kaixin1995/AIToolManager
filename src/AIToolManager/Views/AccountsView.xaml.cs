@@ -21,15 +21,27 @@ public partial class AccountsView : UserControl
         }
     }
 
-    private void OnEditAccountDetail(object sender, RoutedEventArgs e)
+    private bool _openingDetail;
+
+    private async void OnEditAccountDetail(object sender, RoutedEventArgs e)
     {
-        if (sender is not FrameworkElement { Tag: AccountRowVm row }) return;
-        var fresh = AppServices.AccountStore.GetById(row.Id) ?? row.Model;
-        var dlg = new Dialogs.AccountDetailDialog(fresh, row.IsCurrentAccount) { Owner = Window.GetWindow(this) };
-        bool? result = dlg.ShowDialog();
-        if ((result == true && dlg.Saved) || dlg.QuotaRefreshed)
+        if (_openingDetail || sender is not FrameworkElement { Tag: AccountRowVm row }) return;
+        _openingDetail = true;
+        try
         {
-            _ = Vm.RefreshCommand.ExecuteAsync(null);
+            var fresh = await Task.Run(() => AppServices.AccountStore.GetById(row.Id)) ?? row.Model;
+            var owner = Window.GetWindow(this);
+            if (owner is { IsLoaded: false }) return;
+            var dlg = new Dialogs.AccountDetailDialog(fresh, row.IsCurrentAccount) { Owner = owner };
+            bool? result = dlg.ShowDialog();
+            if ((result == true && dlg.Saved) || dlg.QuotaRefreshed)
+            {
+                _ = Vm.RefreshCommand.ExecuteAsync(null);
+            }
+        }
+        finally
+        {
+            _openingDetail = false;
         }
     }
 

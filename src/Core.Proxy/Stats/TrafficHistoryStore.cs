@@ -41,6 +41,7 @@ public sealed class TrafficHistoryStore
 
     private readonly string _filePath;
     private readonly object _gate = new();
+    private readonly object _ioGate = new();
     private readonly List<DailyAccountTrafficRecord> _records = new();
     private DateTimeOffset _lastFlushUtc = DateTimeOffset.MinValue;
     private bool _dirty;
@@ -62,7 +63,7 @@ public sealed class TrafficHistoryStore
         string account = NormalizeAccount(accountEmail);
         int clamped = Math.Clamp(retentionDays <= 0 ? 30 : retentionDays, 1, 365);
 
-        bool shouldFlush;
+        string? jsonToWrite = null;
         lock (_gate)
         {
             var existing = _records.FirstOrDefault(r =>
@@ -77,32 +78,43 @@ public sealed class TrafficHistoryStore
             existing.DownBytes += deltaDown;
             _dirty = true;
             PruneLocked(clamped, current);
-            shouldFlush = (DateTimeOffset.UtcNow - _lastFlushUtc) >= TimeSpan.FromSeconds(15);
-            if (shouldFlush) SaveLocked();
+            if ((DateTimeOffset.UtcNow - _lastFlushUtc) >= TimeSpan.FromSeconds(15))
+                jsonToWrite = PrepareSaveSnapshotLocked();
         }
+        if (jsonToWrite is not null)
+            WriteSnapshotToDisk(jsonToWrite);
     }
 
     /// <summary>将内存中尚未落盘的流量明细立即写入磁盘。</summary>
     public void Flush(int retentionDays = 30, DateTimeOffset? now = null)
     {
         int clamped = Math.Clamp(retentionDays <= 0 ? 30 : retentionDays, 1, 365);
+        string? jsonToWrite = null;
         lock (_gate)
         {
             int removed = PruneLocked(clamped, now ?? DateTimeOffset.Now);
-            if (_dirty || removed > 0) SaveLocked();
+            if (_dirty || removed > 0)
+                jsonToWrite = PrepareSaveSnapshotLocked();
         }
+        if (jsonToWrite is not null)
+            WriteSnapshotToDisk(jsonToWrite);
     }
 
     /// <summary>按保留天数清理过期流量明细，返回被删除的记录条数。</summary>
     public int Prune(int retentionDays = 30, DateTimeOffset? now = null)
     {
         int clamped = Math.Clamp(retentionDays <= 0 ? 30 : retentionDays, 1, 365);
+        int removed;
+        string? jsonToWrite = null;
         lock (_gate)
         {
-            int removed = PruneLocked(clamped, now ?? DateTimeOffset.Now);
-            if (removed > 0 || _dirty) SaveLocked();
-            return removed;
+            removed = PruneLocked(clamped, now ?? DateTimeOffset.Now);
+            if (removed > 0 || _dirty)
+                jsonToWrite = PrepareSaveSnapshotLocked();
         }
+        if (jsonToWrite is not null)
+            WriteSnapshotToDisk(jsonToWrite);
+        return removed;
     }
 
     /// <summary>读取保留期内按账号聚合的流量明细（总流量从高到低排序）。</summary>
@@ -163,20 +175,36 @@ public sealed class TrafficHistoryStore
         return before - _records.Count;
     }
 
-    private void SaveLocked()
+    private string? PrepareSaveSnapshotLocked()
     {
         try
         {
-            string? dir = Path.GetDirectoryName(_filePath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             string json = JsonSerializer.Serialize(_records.OrderByDescending(r => r.Date).ThenBy(r => r.AccountEmail).ToList(), JsonOptions);
-            AtomicFile.WriteText(_filePath, json);
             _dirty = false;
             _lastFlushUtc = DateTimeOffset.UtcNow;
+            return json;
         }
         catch
         {
-            // 写盘失败保持 dirty，下次再重试
+            return null;
+        }
+    }
+
+    private void WriteSnapshotToDisk(string json)
+    {
+        // 磁盘原子写入与杀毒扫描完全在 _gate 锁外执行，避免阻塞 UI 读取 GetAccountSummaries
+        lock (_ioGate)
+        {
+            try
+            {
+                string? dir = Path.GetDirectoryName(_filePath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                AtomicFile.WriteText(_filePath, json);
+            }
+            catch
+            {
+                lock (_gate) _dirty = true;
+            }
         }
     }
 

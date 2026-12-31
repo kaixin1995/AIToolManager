@@ -847,4 +847,85 @@ public sealed class ProxyConnectionTracker
         int ulAf,
         int tableClass,
         uint reserved);
+
+    /// <summary>
+    /// 动态查找正在监听本机指定 TCP 端口的进程可执行路径（用于自动将本地上游代理内核进程加入 Bypass，杜绝改名代理核心触发 DNS 死锁）。
+    /// </summary>
+    public static IReadOnlyList<string> FindListeningProcessPaths(int port)
+    {
+        var paths = new List<string>();
+        if (!OperatingSystem.IsWindows() || port is <= 0 or > 65535)
+            return paths;
+
+        int selfPid = Environment.ProcessId;
+        var pids = new HashSet<int>();
+
+        void ScanTable(int af, bool isV6)
+        {
+            try
+            {
+                uint size = 0;
+                _ = GetExtendedTcpTable(IntPtr.Zero, ref size, false, af, TcpTableOwnerPidAll, 0);
+                if (size == 0) return;
+
+                IntPtr buffer = Marshal.AllocHGlobal((int)size);
+                try
+                {
+                    if (GetExtendedTcpTable(buffer, ref size, false, af, TcpTableOwnerPidAll, 0) != 0)
+                        return;
+
+                    int count = Marshal.ReadInt32(buffer);
+                    IntPtr rowPtr = IntPtr.Add(buffer, 4);
+                    int rowSize = isV6 ? Marshal.SizeOf<MibTcp6RowOwnerPid>() : Marshal.SizeOf<MibTcpRowOwnerPid>();
+
+                    for (int i = 0; i < count; i++)
+                    {
+                        uint state;
+                        uint rawPort;
+                        uint owningPid;
+                        if (isV6)
+                        {
+                            var row = Marshal.PtrToStructure<MibTcp6RowOwnerPid>(rowPtr);
+                            state = row.State;
+                            rawPort = row.LocalPort;
+                            owningPid = row.OwningPid;
+                        }
+                        else
+                        {
+                            var row = Marshal.PtrToStructure<MibTcpRowOwnerPid>(rowPtr);
+                            state = row.State;
+                            rawPort = row.LocalPort;
+                            owningPid = row.OwningPid;
+                        }
+                        rowPtr = IntPtr.Add(rowPtr, rowSize);
+
+                        if (state == 2u && owningPid > 4 && (int)owningPid != selfPid && DecodeNetworkPort(rawPort) == port)
+                            pids.Add((int)owningPid);
+                    }
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+            catch { /* ignore */ }
+        }
+
+        ScanTable(AfInet, isV6: false);
+        ScanTable(AfInet6, isV6: true);
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (int pid in pids)
+        {
+            try
+            {
+                using var proc = Process.GetProcessById(pid);
+                string? exe = proc.MainModule?.FileName;
+                if (!string.IsNullOrWhiteSpace(exe) && seen.Add(exe))
+                    paths.Add(exe);
+            }
+            catch { /* 权限不足或进程已退出 */ }
+        }
+        return paths;
+    }
 }

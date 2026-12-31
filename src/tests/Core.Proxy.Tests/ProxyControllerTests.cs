@@ -20,6 +20,7 @@ internal class MockAio : IAioInterop
     public int InitCount { get; private set; }
     public int FreeCount { get; private set; }
     public bool InitResult { get; set; } = true;
+    public Action? OnInit { get; set; }
     public ulong Up { get; set; }
     public ulong Down { get; set; }
 
@@ -30,7 +31,7 @@ internal class MockAio : IAioInterop
         Dials.Add((type, value));
         return FailOnDial != type;
     }
-    public bool Init() { InitCount++; return InitResult; }
+    public bool Init() { InitCount++; OnInit?.Invoke(); return InitResult; }
     public void Free() { FreeCount++; }
     public ulong GetUploadedBytes() => Up;
     public ulong GetDownloadedBytes() => Down;
@@ -645,6 +646,74 @@ public class ProxyControllerTests
     }
 
     [Fact]
+    public async Task Socks5UpstreamProber_ProbeSocks5Forwarding_DetectsZombieLocalProxyThatAcceptsGreetingOnly()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        // 模拟本地端口存活（回复 05 00 问候成功）但远端节点僵死（拒绝 CONNECT 1.1.1.1:443）的假死代理
+        using var zombieListener = new TcpListener(IPAddress.Loopback, 0);
+        zombieListener.Start();
+        int zombiePort = ((IPEndPoint)zombieListener.LocalEndpoint).Port;
+        var serverTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                var c = await zombieListener.AcceptTcpClientAsync(cts.Token);
+                _ = Task.Run(async () =>
+                {
+                    using (c)
+                    await using (var s = c.GetStream())
+                    {
+                        var head = new byte[2];
+                        await s.ReadExactlyAsync(head, cts.Token);
+                        await s.ReadExactlyAsync(new byte[head[1]], cts.Token);
+                        await s.WriteAsync(new byte[] { 0x05, 0x00 }, cts.Token);
+
+                        var req = new byte[4];
+                        int n = await s.ReadAsync(req, cts.Token);
+                        if (n < 4) return;
+                        int addrLen = req[3] == 0x01 ? 4 : req[3] == 0x04 ? 16 : 0;
+                        if (addrLen > 0)
+                            await s.ReadExactlyAsync(new byte[addrLen + 2], cts.Token);
+                        // 返回 0x04 Host unreachable
+                        await s.WriteAsync(new byte[] { 0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0 }, cts.Token);
+                    }
+                }, cts.Token);
+            }
+        }, cts.Token);
+
+        var upstream = new UpstreamSettings("127.0.0.1", zombiePort, "", "", "socks5");
+
+        // 轻量问候探活返回 Healthy（模拟原有盲区）
+        var greeting = await Socks5UpstreamProber.Default.ProbeAsync(upstream, cts.Token);
+        Assert.True(greeting.Healthy);
+
+        // 端到端转发探活必须识破假死并返回 Healthy = false
+        var forwarding = await Socks5UpstreamProber.ProbeSocks5ForwardingAsync(upstream, cts.Token);
+        Assert.False(forwarding.Healthy);
+        Assert.Contains("拒绝转发", forwarding.Reason);
+
+        cts.Cancel();
+        zombieListener.Stop();
+        try { await serverTask; } catch { }
+    }
+
+    [Fact]
+    public void ProxyConnectionTracker_FindListeningProcessPaths_ExcludesSelfAndHandlesInvalidPorts()
+    {
+        Assert.Empty(Core.Proxy.Monitor.ProxyConnectionTracker.FindListeningProcessPaths(0));
+        Assert.Empty(Core.Proxy.Monitor.ProxyConnectionTracker.FindListeningProcessPaths(70000));
+
+        // 自身进程监听的临时端口不应被误判为外部代理进程
+        using var selfListener = new TcpListener(IPAddress.Loopback, 0);
+        selfListener.Start();
+        int selfPort = ((IPEndPoint)selfListener.LocalEndpoint).Port;
+        var found = Core.Proxy.Monitor.ProxyConnectionTracker.FindListeningProcessPaths(selfPort);
+        Assert.Empty(found);
+        selfListener.Stop();
+    }
+
+    [Fact]
     public void NetFilterDriverService_DisabledService_AutoEnablesWithoutReinstall()
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -711,6 +780,52 @@ public class ProxyControllerTests
         finally
         {
             try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task StateAndRelayGetters_NeverBlockWhileStartHoldsEngineGate()
+    {
+        using var initEntered = new ManualResetEventSlim(false);
+        using var allowInitFinish = new ManualResetEventSlim(false);
+
+        var aio = new MockAio
+        {
+            OnInit = () =>
+            {
+                initEntered.Set();
+                allowInitFinish.Wait(TimeSpan.FromSeconds(5));
+            },
+        };
+        var driver = new MockDriverService();
+        var relayFilters = Filters with { UseLocalDnsBridge = true };
+        using var controller = new ProxyController(aio, driver, isAdministrator: () => true);
+
+        var startTask = Task.Run(() =>
+            controller.Start(Upstream, relayFilters, new[] { "Antigravity\\.exe$" }, Array.Empty<string>(), autoReconnect: false));
+
+        try
+        {
+            Assert.True(initEntered.Wait(TimeSpan.FromSeconds(3)), "aio_init 未在预期时间内进入");
+
+            // 此时 Start 正持有 _engineGate 阻塞在 aio_init() 内；UI 线程读取全部状态与中转桥属性必须瞬时无锁返回
+            var sw = Stopwatch.StartNew();
+            _ = controller.State;
+            _ = controller.HealthMessage;
+            _ = controller.LastStartedAt;
+            _ = controller.ActiveRelayPort;
+            _ = controller.IsHttpRelayActive;
+            _ = controller.IsDnsTcpRelayActive;
+            sw.Stop();
+
+            Assert.True(sw.ElapsedMilliseconds < 200, $"状态读取被 _engineGate 阻塞了 {sw.ElapsedMilliseconds} ms");
+            Assert.False(startTask.IsCompleted);
+        }
+        finally
+        {
+            allowInitFinish.Set();
+            await startTask;
+            controller.Stop();
         }
     }
 }

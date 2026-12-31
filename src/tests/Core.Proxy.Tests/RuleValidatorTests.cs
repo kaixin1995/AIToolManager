@@ -343,6 +343,104 @@ public class ProxyRuleComposerTests
     }
 
     [Fact]
+    public void Compose_UpstreamProxyCoreBypass_AlwaysPresentAndAccurate()
+    {
+        var cfg = new Core.Common.Config.AppConfig();
+        Core.Common.Config.ProxyDefaults.EnsureBuiltinRuleSets(cfg);
+        cfg.Proxy.Targets.ProxyDesktop = true;
+        cfg.Proxy.Targets.ProxyCodexDesktop = true;
+
+        var composed = ProxyRuleComposer.Compose(
+            cfg.Proxy, SampleDiscovery, @"D:\Apps\AIToolManager.exe");
+
+        var upstreamBypass = Assert.Single(composed.Bypass, r => r.Source == "上游代理防回环");
+        Assert.True(RuleValidator.ValidatePattern(upstreamBypass.Pattern, isBypass: true).Valid);
+
+        // 常见本地代理内核与虚拟组网守护进程必须全部放行，杜绝 FilterDns 劫持引发 DNS 死锁
+        var mustMatch = new[]
+        {
+            @"D:\Tool\v2rayN\bin\xray\xray.exe",
+            @"\Device\HarddiskVolume4\Tool\v2rayN\bin\xray\xray.exe",
+            @"D:\Tool\v2rayN\v2rayN.exe",
+            @"C:\Tools\sing-box\sing-box.exe",
+            @"C:\Program Files\Clash Verge\verge-mihomo.exe",
+            @"C:\Tools\mihomo-windows-amd64.exe",
+            @"C:\Tools\clash-verge.exe",
+            @"C:\Tools\FlClashCore.exe",
+            @"C:\Tools\easytier-core.exe",
+            @"C:\Program Files\Tailscale\tailscaled.exe",
+        };
+        foreach (var path in mustMatch)
+            Assert.Matches(upstreamBypass.Pattern, path);
+
+        // AI 目标客户端进程绝不能被误放行
+        var mustNotMatch = new[]
+        {
+            @"C:\Users\me\AppData\Local\Programs\Antigravity\Antigravity.exe",
+            @"C:\Users\me\.local\bin\agy.exe",
+            @"C:\Program Files\WindowsApps\OpenAI.Codex_1.0.42.0_x64__abc\app\ChatGPT.exe",
+            @"C:\Users\me\AppData\Local\OpenAI\Codex\bin\61932a3e1699bb65\codex.exe",
+            @"C:\Users\me\AppData\Local\Programs\Antigravity\resources\app\extensions\antigravity\bin\language_server_windows_x64.exe",
+        };
+        foreach (var path in mustNotMatch)
+            Assert.DoesNotMatch(upstreamBypass.Pattern, path);
+    }
+
+    [Fact]
+    public void ClientDiscovery_ResolvesMsixAppExecutionAlias_ForCodexDesktop()
+    {
+        var tmp = Path.Combine(Path.GetTempPath(), "agm-msix-alias-" + Guid.NewGuid().ToString("N"));
+        var pkgRoot = Path.Combine(tmp, "ProgramFiles", "WindowsApps", "OpenAI.Codex_26.1218.14179.0_x64__2p2nqsd0c76g0");
+        var appDir = Path.Combine(pkgRoot, "app");
+        var winAppsOverride = Path.Combine(tmp, "LocalWindowsApps");
+        var scopedAliasDir = Path.Combine(winAppsOverride, "OpenAI.Codex_2p2nqsd0c76g0");
+        Directory.CreateDirectory(appDir);
+        Directory.CreateDirectory(scopedAliasDir);
+        try
+        {
+            var exePath = Path.Combine(appDir, "ChatGPT.exe");
+            var aliasPath = Path.Combine(scopedAliasDir, "chatgpt-desktop.exe");
+            File.WriteAllBytes(exePath, Array.Empty<byte>());
+            File.WriteAllBytes(aliasPath, Array.Empty<byte>());
+            File.WriteAllText(Path.Combine(pkgRoot, "AppxManifest.xml"), """
+                <?xml version="1.0" encoding="utf-8"?>
+                <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+                         xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+                         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10">
+                  <Applications>
+                    <Application Id="App" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication">
+                      <Extensions>
+                        <uap3:Extension Category="windows.appExecutionAlias">
+                          <uap3:AppExecutionAlias>
+                            <desktop:ExecutionAlias Alias="chatgpt-desktop.exe" />
+                          </uap3:AppExecutionAlias>
+                        </uap3:Extension>
+                      </Extensions>
+                    </Application>
+                  </Applications>
+                </Package>
+                """);
+
+            var aumid = Core.Common.Discovery.ClientDiscoveryService.TryResolveMsixAppUserModelId(exePath);
+            Assert.Equal("OpenAI.Codex_2p2nqsd0c76g0!App", aumid);
+
+            var resolvedAlias = Core.Common.Discovery.ClientDiscoveryService.TryResolveMsixAppExecutionAlias(exePath, winAppsOverride);
+            Assert.Equal(aliasPath, resolvedAlias, ignoreCase: true);
+
+            // 删除分包目录别名后，应平滑回退到 WindowsApps 根目录别名
+            File.Delete(aliasPath);
+            var rootAliasPath = Path.Combine(winAppsOverride, "chatgpt-desktop.exe");
+            File.WriteAllBytes(rootAliasPath, Array.Empty<byte>());
+            var fallbackAlias = Core.Common.Discovery.ClientDiscoveryService.TryResolveMsixAppExecutionAlias(exePath, winAppsOverride);
+            Assert.Equal(rootAliasPath, fallbackAlias, ignoreCase: true);
+        }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
+    [Fact]
     public void ProxyTargetsConfig_LegacyJsonDeserialization_PreservesDefaults()
     {
         const string legacyJson = """{"ProxyDesktop":true,"ProxyCli":false}""";

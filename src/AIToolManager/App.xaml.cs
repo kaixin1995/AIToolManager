@@ -53,7 +53,8 @@ public partial class App : Application
         try
         {
             AppServices.Initialize();
-            AutoStartService.MigrateLegacyTaskIfNeeded();
+            // schtasks.exe 迁移检查可能耗时 1~5 秒，绝不在启动期阻塞 UI 线程
+            _ = Task.Run(AutoStartService.MigrateLegacyTaskIfNeeded);
         }
         catch (Exception ex)
         {

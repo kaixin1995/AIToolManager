@@ -75,60 +75,64 @@ public sealed class GoogleAiToolSwitchService
             ? dp.ToDeviceProfile()
             : null;
 
-        // 复用或创建本地 Account 实体（保留已有本地优先级与自定义备注，统一采用 AI-Tool 权威令牌与专属设备指纹）
-        var existing = accountStore.ListAll().FirstOrDefault(a =>
-            string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
-
-        long nowSec = Account.NowSec();
-        long expirySec = nowSec + 3500;
-        if (!string.IsNullOrWhiteSpace(lease.TokenExpiresAt)
-            && DateTimeOffset.TryParse(lease.TokenExpiresAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsedExp))
-            expirySec = parsedExp.ToUnixTimeSeconds();
-
-        var account = existing is not null ? existing.DeepClone() : new Account
+        // 复用或创建本地 Account 实体并落盘（放在线程池执行，绝不在 UI 线程持 AccountStore 锁做磁盘 IO）
+        var account = await Task.Run(() =>
         {
-            Id = Guid.NewGuid().ToString(),
-            Email = email,
-            Name = string.IsNullOrWhiteSpace(lease.DisplayName) ? email : lease.DisplayName,
-            CreatedAt = nowSec,
-        };
+            var existing = accountStore.ListAll().FirstOrDefault(a =>
+                string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
 
-        account.Email = email;
-        if (string.IsNullOrWhiteSpace(account.Name))
-            account.Name = string.IsNullOrWhiteSpace(lease.DisplayName) ? email : lease.DisplayName;
-        if (!string.IsNullOrWhiteSpace(lease.SubscriptionTier))
-            account.SubscriptionTier = SubscriptionTier.Resolve(lease.SubscriptionTier);
-        account.Disabled = false;
-        account.DisabledReason = null;
-        account.DisabledAt = null;
+            long nowSec = Account.NowSec();
+            long expirySec = nowSec + 3500;
+            if (!string.IsNullOrWhiteSpace(lease.TokenExpiresAt)
+                && DateTimeOffset.TryParse(lease.TokenExpiresAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsedExp))
+                expirySec = parsedExp.ToUnixTimeSeconds();
 
-        account.Token ??= new TokenData();
-        account.Token.Email = email;
-        account.Token.AccessToken = lease.AccessToken;
-        if (!string.IsNullOrWhiteSpace(lease.RefreshToken))
-            account.Token.RefreshToken = lease.RefreshToken;
-        account.Token.ExpiryTimestamp = expirySec;
-        account.Token.ExpiresIn = Math.Max(60, expirySec - nowSec);
-        account.Token.TokenType = "Bearer";
-        account.Token.OauthClientKey = OAuthClients.PersonalKey;
-        account.Token.Scope = string.IsNullOrWhiteSpace(lease.Scope) ? null : lease.Scope.Trim();
-        if (!string.IsNullOrWhiteSpace(lease.ProjectId))
-            account.Token.ProjectId = lease.ProjectId;
+            var built = existing is not null ? existing.DeepClone() : new Account
+            {
+                Id = Guid.NewGuid().ToString(),
+                Email = email,
+                Name = string.IsNullOrWhiteSpace(lease.DisplayName) ? email : lease.DisplayName,
+                CreatedAt = nowSec,
+            };
 
-        if (boundProfile is not null)
-            account.DeviceProfile = boundProfile;
-        else if (account.DeviceProfile is null)
-            account.DeviceProfile = DeviceFingerprintService.Generate();
+            built.Email = email;
+            if (string.IsNullOrWhiteSpace(built.Name))
+                built.Name = string.IsNullOrWhiteSpace(lease.DisplayName) ? email : lease.DisplayName;
+            if (!string.IsNullOrWhiteSpace(lease.SubscriptionTier))
+                built.SubscriptionTier = SubscriptionTier.Resolve(lease.SubscriptionTier);
+            built.Disabled = false;
+            built.DisabledReason = null;
+            built.DisabledAt = null;
 
-        // 先落盘保证 SwitchService / 侧栏当前账号与指纹一致
-        accountStore.Save(account);
+            built.Token ??= new TokenData();
+            built.Token.Email = email;
+            built.Token.AccessToken = lease.AccessToken;
+            if (!string.IsNullOrWhiteSpace(lease.RefreshToken))
+                built.Token.RefreshToken = lease.RefreshToken;
+            built.Token.ExpiryTimestamp = expirySec;
+            built.Token.ExpiresIn = Math.Max(60, expirySec - nowSec);
+            built.Token.TokenType = "Bearer";
+            built.Token.OauthClientKey = OAuthClients.PersonalKey;
+            built.Token.Scope = string.IsNullOrWhiteSpace(lease.Scope) ? null : lease.Scope.Trim();
+            if (!string.IsNullOrWhiteSpace(lease.ProjectId))
+                built.Token.ProjectId = lease.ProjectId;
+
+            if (boundProfile is not null)
+                built.DeviceProfile = boundProfile;
+            else if (built.DeviceProfile is null)
+                built.DeviceProfile = DeviceFingerprintService.Generate();
+
+            // 先落盘保证 SwitchService / 侧栏当前账号与指纹一致
+            accountStore.Save(built);
+            return built;
+        }, ct).ConfigureAwait(false);
 
         var switchResult = await switchService.SwitchAllInstalledAsync(account, ct).ConfigureAwait(false);
         if (!switchResult.Success)
             return new GoogleAiToolSwitchResult(false, switchResult.Message, lease.ProxyDisabledByLease, ShortFp(account.DeviceProfile), email);
 
         string fpShort = ShortFp(account.DeviceProfile);
-        RecordTimelineEntry(new GoogleSyncTimelineEntry
+        await Task.Run(() => RecordTimelineEntry(new GoogleSyncTimelineEntry
         {
             SwitchedAtUtc = DateTimeOffset.UtcNow,
             AiToolAccountId = lease.Id,
@@ -136,7 +140,7 @@ public sealed class GoogleAiToolSwitchService
             Email = email,
             DisplayName = lease.DisplayName,
             DeviceProfileFingerprint = fpShort,
-        });
+        }), ct).ConfigureAwait(false);
 
         config.AiToolSync ??= new AiToolSyncConfig();
         config.AiToolSync.CurrentGoogleAiToolAccountId = lease.Id;

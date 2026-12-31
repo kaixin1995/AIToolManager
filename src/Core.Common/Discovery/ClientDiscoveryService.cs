@@ -1097,6 +1097,79 @@ public static partial class ClientDiscoveryService
         }
     }
 
+    /// <summary>
+    /// 解析位于 WindowsApps 下的 MSIX 应用的官方 AppExecutionAlias 可执行别名路径
+    /// （如 %LOCALAPPDATA%\Microsoft\WindowsApps\OpenAI.Codex_2p2nqsd0c76g0\chatgpt-desktop.exe）。
+    /// 与 explorer.exe shell:AppsFolder 不同，通过 AppExecutionAlias 直接 CreateProcess（UseShellExecute=false）
+    /// 既保留完整 MSIX 包身份，又能把代理环境变量（HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY）与 --proxy-server 参数
+    /// 注入到 ChatGPT.exe 及其子进程 codex.exe，彻底覆盖系统代理（如 127.0.0.1:10808）。
+    /// </summary>
+    public static string? TryResolveMsixAppExecutionAlias(string? exeOrDirPath, string? windowsAppsOverrideDir = null)
+    {
+        if (string.IsNullOrWhiteSpace(exeOrDirPath)) return null;
+        var trimmed = exeOrDirPath.Trim().Trim('"');
+        if (!trimmed.Contains(@"\WindowsApps\", StringComparison.OrdinalIgnoreCase)
+            && string.IsNullOrWhiteSpace(windowsAppsOverrideDir))
+            return null;
+
+        try
+        {
+            var cur = Directory.Exists(trimmed) ? trimmed : Path.GetDirectoryName(trimmed);
+            string? pkgRoot = null;
+            for (int depth = 0; depth < 6 && !string.IsNullOrEmpty(cur); depth++)
+            {
+                if (File.Exists(Path.Combine(cur, "AppxManifest.xml")))
+                {
+                    pkgRoot = cur;
+                    break;
+                }
+                cur = Path.GetDirectoryName(cur);
+            }
+            if (string.IsNullOrEmpty(pkgRoot)) return null;
+
+            var folderName = Path.GetFileName(pkgRoot.TrimEnd('\\', '/'));
+            int firstUnderscore = folderName.IndexOf('_');
+            int lastUnderscore = folderName.LastIndexOf('_');
+            if (firstUnderscore <= 0 || lastUnderscore <= firstUnderscore || lastUnderscore >= folderName.Length - 1)
+                return null;
+            string packageFamilyName = $"{folderName[..firstUnderscore]}_{folderName[(lastUnderscore + 1)..]}";
+
+            var doc = System.Xml.Linq.XDocument.Load(Path.Combine(pkgRoot, "AppxManifest.xml"));
+            var apps = doc.Descendants().Where(e => e.Name.LocalName == "Application").ToList();
+            var primary = apps.FirstOrDefault(a => string.Equals((string?)a.Attribute("Id"), "App", StringComparison.OrdinalIgnoreCase))
+                          ?? apps.FirstOrDefault(a => !string.IsNullOrWhiteSpace((string?)a.Attribute("Executable")));
+            if (primary is null) return null;
+
+            var aliases = primary.Descendants()
+                .Where(e => e.Name.LocalName == "ExecutionAlias")
+                .Select(e => (string?)e.Attribute("Alias"))
+                .Where(a => !string.IsNullOrWhiteSpace(a))
+                .Select(a => a!.Trim())
+                .ToList();
+            if (aliases.Count == 0) return null;
+
+            string windowsAppsRoot = !string.IsNullOrWhiteSpace(windowsAppsOverrideDir)
+                ? windowsAppsOverrideDir
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps");
+            if (string.IsNullOrWhiteSpace(windowsAppsRoot)) return null;
+
+            foreach (var alias in aliases)
+            {
+                string scopedPath = Path.Combine(windowsAppsRoot, packageFamilyName, alias);
+                if (File.Exists(scopedPath))
+                    return scopedPath;
+                string rootPath = Path.Combine(windowsAppsRoot, alias);
+                if (File.Exists(rootPath))
+                    return rootPath;
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static void ScanUninstallRegistryByKeyword(
         Func<string, bool> displayNameMatcher,

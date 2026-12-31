@@ -175,15 +175,18 @@ public partial class LogsViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void OpenLogsFolder()
     {
-        try
+        _ = Task.Run(() =>
         {
-            Directory.CreateDirectory(AppPaths.LogsDirectory);
-            Process.Start(new ProcessStartInfo { FileName = AppPaths.LogsDirectory, UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            Toast?.Invoke($"打开日志目录失败：{ex.Message}");
-        }
+            try
+            {
+                Directory.CreateDirectory(AppPaths.LogsDirectory);
+                Process.Start(new ProcessStartInfo { FileName = AppPaths.LogsDirectory, UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                Toast?.Invoke($"打开日志目录失败：{ex.Message}");
+            }
+        });
     }
 
     private void OnLogEntryAdded(AppLogEntry entry)

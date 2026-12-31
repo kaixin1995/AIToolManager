@@ -353,17 +353,20 @@ public partial class SettingsViewModel : ObservableObject
 
     private void OpenDirectory(string path)
     {
-        try
+        if (string.IsNullOrWhiteSpace(path)) return;
+        _ = Task.Run(() =>
         {
-            if (!string.IsNullOrWhiteSpace(path))
-                System.IO.Directory.CreateDirectory(path);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            try
             {
-                FileName = path,
-                UseShellExecute = true,
-            });
-        }
-        catch (Exception ex) { Toast?.Invoke(ex.Message); }
+                System.IO.Directory.CreateDirectory(path);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = path,
+                    UseShellExecute = true,
+                });
+            }
+            catch (Exception ex) { Toast?.Invoke(ex.Message); }
+        });
     }
 
     [RelayCommand]

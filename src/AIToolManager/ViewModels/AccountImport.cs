@@ -30,14 +30,14 @@ public static class AccountImport
         var oauth = AppServices.BuildOAuthService();
 
         // 1. 换 access token（区分网络故障、客户端不匹配与 invalid_grant）
-        var refresh = await oauth.RefreshTokenWithStatusAsync(refreshToken, usedClient);
+        var refresh = await oauth.RefreshTokenWithStatusAsync(refreshToken, usedClient).ConfigureAwait(false);
         if (!refresh.Success && !refresh.ConfirmedInvalidGrant
             && refresh.Error is not null
             && refresh.Error.Contains("client", StringComparison.OrdinalIgnoreCase))
         {
             var fallbackClient = usedClient.Key == OAuthClients.PersonalKey ? OAuthClients.GcpEnterprise : OAuthClients.Personal;
             AppLog.Warn($"Refresh Token 客户端不匹配，自动尝试 {fallbackClient.Label}");
-            var retry = await oauth.RefreshTokenWithStatusAsync(refreshToken, fallbackClient);
+            var retry = await oauth.RefreshTokenWithStatusAsync(refreshToken, fallbackClient).ConfigureAwait(false);
             if (retry.Success && retry.Token is not null)
             {
                 refresh = retry;
@@ -68,7 +68,7 @@ public static class AccountImport
         };
 
         // 2. 三级邮箱与显示名解析：userinfo → id_token JWT → 导入 JSON 预设字段
-        var (email, name) = await oauth.FetchUserInfoAsync(token.AccessToken);
+        var (email, name) = await oauth.FetchUserInfoAsync(token.AccessToken).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(name))
         {
             var (jwtEmail, jwtName) = OAuthService.TryExtractUserInfoFromIdToken(token.IdToken);
@@ -85,20 +85,24 @@ public static class AccountImport
         }
         token.Email = email;
 
-        // 3. 落盘（保留备份 JSON 中的自定义备注与优先级）
-        var account = AppServices.AccountStore.Upsert(email, name, token);
-        if (!string.IsNullOrWhiteSpace(entry.CustomLabel) && string.IsNullOrWhiteSpace(account.CustomLabel))
-            account.CustomLabel = entry.CustomLabel.Trim();
-        if (entry.Priority is >= 1 and <= 100)
-            account.Priority = entry.Priority.Value;
-        account.LastUsed = Account.NowSec();
-        AppServices.AccountStore.Save(account);
+        // 3. 落盘（保留备份 JSON 中的自定义备注与优先级，全部在后台线程执行）
+        var account = await Task.Run(() =>
+        {
+            var acc = AppServices.AccountStore.Upsert(email, name, token);
+            if (!string.IsNullOrWhiteSpace(entry.CustomLabel) && string.IsNullOrWhiteSpace(acc.CustomLabel))
+                acc.CustomLabel = entry.CustomLabel.Trim();
+            if (entry.Priority is >= 1 and <= 100)
+                acc.Priority = entry.Priority.Value;
+            acc.LastUsed = Account.NowSec();
+            AppServices.AccountStore.Save(acc);
+            return acc;
+        }).ConfigureAwait(false);
 
         // 4. 首次配额刷新（best-effort，含 401 重试与 ProjectId 回写）
         try
         {
             await AppServices.QuotaRefresher.RefreshWithAutoRetryAsync(
-                account, acc => Task.Run(() => AppServices.AccountStore.Save(acc)));
+                account, acc => Task.Run(() => AppServices.AccountStore.Save(acc))).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

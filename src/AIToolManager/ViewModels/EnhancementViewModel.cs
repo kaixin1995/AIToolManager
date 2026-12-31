@@ -51,6 +51,7 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     private readonly Action<string>? _toast;
     private bool _suppressWrites;
     private int _tick;
+    private int _overrideInfoSeq;
     private bool _disposed;
 
     [ObservableProperty] private bool _isEnabled;
@@ -179,7 +180,7 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         AppServices.EnhancementStatusChanged += OnHostStatusChanged;
         ReloadFromSettings();
         RefreshStatus();
-        RefreshScriptOverrideInfo();
+        _ = RefreshScriptOverrideInfoAsync();
 
         _timer = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, (_, _) => Tick(), Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
 
@@ -462,20 +463,35 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public async Task ReinjectAsync()
     {
-        RefreshScriptOverrideInfo();
+        await RefreshScriptOverrideInfoAsync();
         if (AppServices.EnhancementHost is not { } host)
         {
             _toast?.Invoke("增强已关闭，请先打开总开关");
             return;
         }
         await host.ReinjectAllAsync();
-        RefreshScriptOverrideInfo();
+        await RefreshScriptOverrideInfoAsync();
         _toast?.Invoke(HasScriptOverrides ? $"已重新注入热覆盖脚本（v{ScriptVersion}）" : "已重新注入内置脚本");
     }
 
-    public void RefreshScriptOverrideInfo()
+    public void RefreshScriptOverrideInfo() => _ = RefreshScriptOverrideInfoAsync();
+
+    public async Task RefreshScriptOverrideInfoAsync()
     {
-        var info = InjectionBundle.GetOverrideInfo(AppServices.EnhancementScriptOverrideDirectory);
+        int seq = Interlocked.Increment(ref _overrideInfoSeq);
+        ScriptOverrideInfo info;
+        try
+        {
+            string dir = AppServices.EnhancementScriptOverrideDirectory;
+            info = await Task.Run(() => InjectionBundle.GetOverrideInfo(dir));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"[enhancement] 检查脚本热覆盖信息失败：{ex.Message}");
+            return;
+        }
+        if (_disposed || seq != Volatile.Read(ref _overrideInfoSeq)) return;
+
         HasScriptOverrides = info.IsActive;
         ScriptVersion = info.EffectiveVersion;
         ScriptSourceSummary = info.IsActive
@@ -536,7 +552,7 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
         try
         {
             var res = await AppServices.EnhancementRpc.SyncUpstreamScriptsAsync();
-            RefreshScriptOverrideInfo();
+            await RefreshScriptOverrideInfoAsync();
             if (AppServices.EnhancementHost is { } host)
                 await host.ReinjectAllAsync();
             UpstreamUpdateText = $"已拉取上游 {res.Tag}（v{res.Version}，{res.FileCount} 个脚本）到热覆盖目录并自动重新注入。";
@@ -556,8 +572,8 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     public async Task ClearScriptOverridesAsync()
     {
         if (AppServices.EnhancementRpc is null) return;
-        int removed = AppServices.EnhancementRpc.ClearScriptOverrides();
-        RefreshScriptOverrideInfo();
+        int removed = await Task.Run(() => AppServices.EnhancementRpc.ClearScriptOverrides());
+        await RefreshScriptOverrideInfoAsync();
         if (AppServices.EnhancementHost is { } host)
             await host.ReinjectAllAsync();
         UpstreamUpdateText = removed > 0
@@ -569,39 +585,46 @@ public partial class EnhancementViewModel : ObservableObject, IDisposable
     [RelayCommand]
     public void OpenOverrideDirectory()
     {
-        try
+        string dir = AppServices.EnhancementScriptOverrideDirectory;
+        _ = Task.Run(() =>
         {
-            string dir = AppServices.EnhancementScriptOverrideDirectory;
-            System.IO.Directory.CreateDirectory(dir);
-            string readmePath = System.IO.Path.Combine(dir, "README-热覆盖说明.txt");
-            if (!System.IO.File.Exists(readmePath))
+            try
             {
-                System.IO.File.WriteAllText(readmePath,
-                    "将修改后的增强脚本（如 native-bindings.js / native-ui.js / native-panels.js / native-i18n.js）放到本目录，\r\n" +
-                    "然后在软件「Antigravity 增强」页点击右上角「重新注入」即可免重新编译立刻生效。\r\n" +
-                    "清空本目录或在软件里点击「恢复内置」即可立即回退到内置脚本。\r\n",
-                    new System.Text.UTF8Encoding(false));
+                System.IO.Directory.CreateDirectory(dir);
+                string readmePath = System.IO.Path.Combine(dir, "README-热覆盖说明.txt");
+                if (!System.IO.File.Exists(readmePath))
+                {
+                    System.IO.File.WriteAllText(readmePath,
+                        "将修改后的增强脚本（如 native-bindings.js / native-ui.js / native-panels.js / native-i18n.js）放到本目录，\r\n" +
+                        "然后在软件「Antigravity 增强」页点击右上角「重新注入」即可免重新编译立刻生效。\r\n" +
+                        "清空本目录或在软件里点击「恢复内置」即可立即回退到内置脚本。\r\n",
+                        new System.Text.UTF8Encoding(false));
+                }
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dir) { UseShellExecute = true });
             }
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dir) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            _toast?.Invoke($"打开热覆盖目录失败：{ex.Message}");
-        }
+            catch (Exception ex)
+            {
+                _toast?.Invoke($"打开热覆盖目录失败：{ex.Message}");
+            }
+        });
     }
 
     [RelayCommand]
     public void OpenDataDirectory()
     {
-        try
+        string dir = AppServices.EnhancementDataDirectory;
+        _ = Task.Run(() =>
         {
-            System.IO.Directory.CreateDirectory(AppServices.EnhancementDataDirectory);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(AppServices.EnhancementDataDirectory) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            _toast?.Invoke($"打开目录失败：{ex.Message}");
-        }
+            try
+            {
+                System.IO.Directory.CreateDirectory(dir);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dir) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                _toast?.Invoke($"打开目录失败：{ex.Message}");
+            }
+        });
     }
 
     private static string Text(JsonNode? node, string name) => node?[name]?.GetValue<string>() ?? "";

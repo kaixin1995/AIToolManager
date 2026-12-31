@@ -35,12 +35,22 @@ public sealed class LocalSocks5RelayBridge : IDisposable
     private readonly ConcurrentDictionary<IDisposable, byte> _activeHandles = new();
     private RelayRouteConfig _route;
     private int _acceptLoopAlive = 1;
+    private int _consecutiveUpstreamDialFailures;
     private int _disposed;
 
     public int ListenPort { get; }
     public bool IsHttpRelay => Volatile.Read(ref _route).Upstream.IsHttp;
     public bool IsDnsTcpRelay => Volatile.Read(ref _route).EnableDnsOverTcp;
     public bool IsAcceptLoopAlive => Volatile.Read(ref _acceptLoopAlive) == 1 && Volatile.Read(ref _disposed) == 0;
+    public bool HasUpstreamForwardingFailures
+        => Volatile.Read(ref _consecutiveUpstreamDialFailures) >= 3
+           || (Volatile.Read(ref _route).DnsResolver?.ConsecutiveUpstreamFailures ?? 0) >= 3;
+
+    public void ResetUpstreamFailureState()
+    {
+        Interlocked.Exchange(ref _consecutiveUpstreamDialFailures, 0);
+        Volatile.Read(ref _route).DnsResolver?.ResetUpstreamFailureState();
+    }
 
     public LocalSocks5RelayBridge(
         UpstreamSettings upstream,
@@ -114,6 +124,7 @@ public sealed class LocalSocks5RelayBridge : IDisposable
             : null;
         var next = BuildRouteConfig(upstream, enableDnsOverTcp, nextResolver, displayUpstreamHost);
         var previous = Interlocked.Exchange(ref _route, next);
+        Interlocked.Exchange(ref _consecutiveUpstreamDialFailures, 0);
 
         try { previous.DnsResolver?.Dispose(); } catch { }
 
@@ -573,6 +584,7 @@ public sealed class LocalSocks5RelayBridge : IDisposable
 
                     if (!connectOk)
                     {
+                        Interlocked.Increment(ref _consecutiveUpstreamDialFailures);
                         _tracker?.MarkSessionFailed(sessionId, "上游代理握手拒绝");
                         if (isHttpInbound)
                             await SendHttpErrorAsync(clientStream, "502 Bad Gateway", dialCts.Token).ConfigureAwait(false);
@@ -583,6 +595,7 @@ public sealed class LocalSocks5RelayBridge : IDisposable
                         return;
                     }
 
+                    Interlocked.Exchange(ref _consecutiveUpstreamDialFailures, 0);
                     _tracker?.MarkSessionConnected(sessionId, (int)connectSw.ElapsedMilliseconds);
                     if (isHttpInbound)
                     {
@@ -604,6 +617,8 @@ public sealed class LocalSocks5RelayBridge : IDisposable
         }
         catch (Exception ex)
         {
+            if (!lifetimeCt.IsCancellationRequested)
+                Interlocked.Increment(ref _consecutiveUpstreamDialFailures);
             _tracker?.MarkSessionFailed(sessionId, ex.Message);
             throw;
         }

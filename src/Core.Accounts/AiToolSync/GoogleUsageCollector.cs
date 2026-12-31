@@ -47,6 +47,7 @@ public sealed class GoogleUsageCollector
     private readonly object _gate = new();
     private GoogleUsageCursorState _state = new();
     private HashSet<string> _uploadedSet = new(StringComparer.Ordinal);
+    private int _pendingCount;
 
     public GoogleUsageCollector(
         string dataDirectory,
@@ -67,10 +68,8 @@ public sealed class GoogleUsageCollector
         LoadState();
     }
 
-    public int PendingCount
-    {
-        get { lock (_gate) return _state.PendingEntries.Count; }
-    }
+    /// <summary>无锁原子读取待上传条数，绝不因后台采集扫描本机 Antigravity SQLite 持有 _gate 而拖死 UI 线程。</summary>
+    public int PendingCount => Volatile.Read(ref _pendingCount);
 
     public CodexCollectionResult CollectNewEvents(bool forceRefresh = false)
     {
@@ -144,6 +143,8 @@ public sealed class GoogleUsageCollector
                 dirty = true;
             }
 
+            Volatile.Write(ref _pendingCount, _state.PendingEntries.Count);
+
             if (dirty)
                 SaveStateLocked();
 
@@ -164,6 +165,7 @@ public sealed class GoogleUsageCollector
             if (done.Count == 0) return;
 
             _state.PendingEntries.RemoveAll(e => done.Contains(e.EventKey));
+            Volatile.Write(ref _pendingCount, _state.PendingEntries.Count);
             foreach (var k in done)
             {
                 if (_uploadedSet.Add(k))
@@ -186,6 +188,7 @@ public sealed class GoogleUsageCollector
         {
             _state = new GoogleUsageCursorState();
             _uploadedSet = new HashSet<string>(StringComparer.Ordinal);
+            Volatile.Write(ref _pendingCount, 0);
             if (!File.Exists(_cursorPath)) return;
             try
             {
@@ -196,6 +199,7 @@ public sealed class GoogleUsageCollector
                     _state.UploadedEventKeys ??= new List<string>();
                     _state.PendingEntries ??= new List<SyncUsageEntryDto>();
                     _uploadedSet = new HashSet<string>(_state.UploadedEventKeys, StringComparer.Ordinal);
+                    Volatile.Write(ref _pendingCount, _state.PendingEntries.Count);
                 }
             }
             catch { /* ignore */ }

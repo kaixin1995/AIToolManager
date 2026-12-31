@@ -137,6 +137,13 @@ public static class AppServices
 
         // 切号会关闭并重新拉起客户端：拉起时沿用快速启动的参数规则，增强开启的话调试端口不会丢
         Core.Accounts.Switching.ProcessKiller.LaunchArgumentsProvider = ClientLauncherService.DebugPortArgumentsFor;
+        // Codex 切号重启 MSIX 桌面端时，同样复用当前运行中的本地监控桥端口强接管，防止退回系统代理
+        CodexLocalSwitchService.WindowsCodexDesktopController.HijackRelayPortProvider = () =>
+            Config?.Proxy?.ForceHijackAppProxy != false
+            && Proxy?.State == ProxyState.Started
+            && Proxy.ActiveRelayPort is > 0
+                ? Proxy.ActiveRelayPort
+                : null;
     }
 
     private static void InitializeEnhancement()
@@ -196,19 +203,25 @@ public static class AppServices
         }
     }
 
-    /// <summary>本软件切号成功后，同步写入增强模块的账号时间线，保证多账号满额估算与看板按账号统计准确归属。</summary>
+    /// <summary>本软件切号成功后，在后台线程同步写入增强模块的账号时间线，绝不因读账号库或写盘阻塞 UI 线程。</summary>
     public static void RecordSwitchedAccountForEnhancement(string? email)
     {
         if (string.IsNullOrWhiteSpace(email) || EnhancementRpc is null) return;
-        try
+        string capturedEmail = email;
+        var rpc = EnhancementRpc;
+        var store = AccountStore;
+        _ = Task.Run(() =>
         {
-            int knownCount = AccountStore?.ListAll().Count ?? 0;
-            EnhancementRpc.Quota.RecordAccount(email, null, knownCount);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Debug($"[enhancement] 同步切号时间线失败：{ex.Message}");
-        }
+            try
+            {
+                int knownCount = store?.ListAll().Count ?? 0;
+                rpc.Quota.RecordAccount(capturedEmail, null, knownCount);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Debug($"[enhancement] 同步切号时间线失败：{ex.Message}");
+            }
+        });
     }
 
     /// <summary>按当前开关重建注入宿主：开启时启动轮询，关闭时让页面里的脚本实例自行清理并停止。</summary>
@@ -272,29 +285,38 @@ public static class AppServices
     public static async Task<bool> SetEnhancementSettingAsync(string key, JsonNode value) =>
         await SetEnhancementSettingsAsync([(key, value)]).ConfigureAwait(false);
 
-    /// <summary>一次性写入多项设置；任何一项不合法则整体不保存，返回 false。</summary>
+    /// <summary>一次性写入多项设置（磁盘持久化全程在线程池执行，绝不阻塞 UI 线程）；任何一项不合法则整体不保存，返回 false。</summary>
     public static async Task<bool> SetEnhancementSettingsAsync(IEnumerable<(string Key, JsonNode Value)> patch)
     {
         if (EnhancementSettings is null || EnhancementRpc is null) return false;
-        EnhancementSettings previous = EnhancementSettings.Get();
         var changes = new JsonObject();
         foreach (var (key, value) in patch) changes[key] = value.DeepClone();
-        EnhancementSettings? next;
-        Interlocked.Increment(ref _suppressHostSyncFromChangedEvent);
-        try
+        var patchElement = JsonSerializer.SerializeToElement(changes);
+
+        var (previous, next, error) = await Task.Run(() =>
         {
-            next = EnhancementSettings.SetPatch(JsonSerializer.SerializeToElement(changes), out string? error);
-            if (next is null)
+            EnhancementSettings prev = EnhancementSettings.Get();
+            Interlocked.Increment(ref _suppressHostSyncFromChangedEvent);
+            try
             {
-                AppLog.Warn($"[enhancement] 设置未保存：{error}");
-                return false;
+                var updated = EnhancementSettings.SetPatch(patchElement, out string? err);
+                if (updated is not null)
+                {
+                    lock (EnhancementSettingsSnapshotGate)
+                        _lastEnhancementSettings = updated;
+                }
+                return (prev, updated, err);
             }
-            lock (EnhancementSettingsSnapshotGate)
-                _lastEnhancementSettings = next;
-        }
-        finally
+            finally
+            {
+                Interlocked.Decrement(ref _suppressHostSyncFromChangedEvent);
+            }
+        }).ConfigureAwait(false);
+
+        if (next is null)
         {
-            Interlocked.Decrement(ref _suppressHostSyncFromChangedEvent);
+            AppLog.Warn($"[enhancement] 设置未保存：{error}");
+            return false;
         }
         await AfterEnhancementSettingsChangedAsync(previous, next).ConfigureAwait(false);
         return true;

@@ -45,6 +45,14 @@ public static class ProxyRuleComposer
     public const string CodexCliFallbackPathPattern = @"(\\.local\\bin|\\.cargo\\bin|\\.codex\\bin|\\[Oo]pen[Aa][Ii]\\[Cc]odex\\bin\\[^\\]+|@openai\\codex\\vendor\\[^\\]+(\\[^\\]+)?|\\scoop\\(shims|apps\\codex[^\\]*))\\[Cc]odex(-[^\\]+)?(\.[Ee][Xx][Ee])?$";
     public const string CodexCliFallbackExePattern = @"(^|\\)[Cc]odex-[^\\]+(\.[Ee][Xx][Ee])?$";
 
+    /// <summary>
+    /// 本地常见上游代理内核与虚拟组网进程防回环绕过规则：
+    /// Redirector.bin 开启 FilterDns 时会全局拦截非 Bypass 进程的 UDP:53；
+    /// 若未放行本地代理内核（如 xray / v2ray / sing-box / mihomo / clash 等），当代理内核刷新节点域名 DNS 时会被劫持回中转桥再打回自身，导致整机 DNS 与代理彻底死锁。
+    /// </summary>
+    public const string UpstreamProxyCoreBypassPattern =
+        @"(^|\\)([Xx]ray[^\\]*|[Vv]2ray[^\\]*|[Ss]ing-box[^\\]*|[Mm]ihomo[^\\]*|verge-mihomo[^\\]*|[Cc]lash[^\\]*|[Ff]l[Cc]lash[Cc]ore[^\\]*|[Hh]ysteria[^\\]*|[Tt]uic[^\\]*|[Nn]aive[^\\]*|[Ss]s-?local|[Tt]rojan[^\\]*|[Bb]rook|[Gg]ost|[Nn]eko[Bb]ox_core|[Ee]asytier-core|[Tt]ailscaled)(\.[Ee][Xx][Ee])?$";
+
     public static ComposedProxyRules Compose(
         ProxySectionConfig proxyConfig,
         ClientDiscoveryResult discovery,
@@ -161,8 +169,8 @@ public static class ProxyRuleComposer
             }
         }
 
-        // 8. 防回环保护：内核驱动层仅绕过本程序自身转发器进程（避免 Redirector.bin 转发上游 SOCKS5 时死循环）；
-        //    本程序自身的 OAuth 登录与配额拉取走独立的应用层 SelfProxyMode，不受此内核绕过限制。
+        // 8. 防回环保护：内核驱动层绕过本程序自身转发器进程与常见本地代理内核/虚拟网卡守护进程，
+        //    彻底杜绝 FilterDns=true 劫持上游代理内核（如 xray.exe 的 223.5.5.5:53）回打本机端口造成的无限 DNS 死锁。
         if (!string.IsNullOrWhiteSpace(appSelfPath))
         {
             var trimmedSelf = appSelfPath.Trim().Trim('"');
@@ -170,6 +178,7 @@ public static class ProxyRuleComposer
             var selfPattern = BuildWindowsPathRegex(trimmedSelf, isDirectory: !isExe);
             AddBypass(selfPattern, "防回环", isAuto: true);
         }
+        AddBypass(UpstreamProxyCoreBypassPattern, "上游代理防回环", isAuto: true);
 
         return new ComposedProxyRules(handles, bypasses);
     }

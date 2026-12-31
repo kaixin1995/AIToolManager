@@ -153,7 +153,8 @@ public partial class AddAccountDialog : Window
             var expectedState = _state;
             var client = SelectedClient;
 
-            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            await Task.Run(() => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }));
+            if (_closed) return;
             SetStatus("等待浏览器回调…（完成 Google 登录后本窗口自动继续）");
 
             var waitTask = server.Completion.Task;
@@ -263,9 +264,13 @@ public partial class AddAccountDialog : Window
             };
 
             SetStatus($"正在保存 {email} 并拉取配额…");
-            var account = AppServices.AccountStore.Upsert(email, name, tokenData);
-            account.LastUsed = Account.NowSec();
-            AppServices.AccountStore.Save(account);
+            var account = await Task.Run(() =>
+            {
+                var acc = AppServices.AccountStore.Upsert(email, name, tokenData);
+                acc.LastUsed = Account.NowSec();
+                AppServices.AccountStore.Save(acc);
+                return acc;
+            });
 
             try
             {
@@ -300,7 +305,7 @@ public partial class AddAccountDialog : Window
         }
     }
 
-    private void OnLoadTokenFile(object sender, RoutedEventArgs e)
+    private async void OnLoadTokenFile(object sender, RoutedEventArgs e)
     {
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
@@ -308,14 +313,23 @@ public partial class AddAccountDialog : Window
             Title = "选择包含 Refresh Token 的账号文件",
         };
         if (dlg.ShowDialog() != true) return;
+        string fileName = dlg.FileName;
+        string existing = TokenBox.Text;
+        SetStatus("正在读取并解析凭据文件…");
         try
         {
-            var text = System.IO.File.ReadAllText(dlg.FileName);
-            TokenBox.Text = string.IsNullOrWhiteSpace(TokenBox.Text)
-                ? text
-                : TokenBox.Text + Environment.NewLine + text;
-            var entries = AccountImport.ExtractEntries(TokenBox.Text);
-            SetStatus($"已加载文件，检测到 {entries.Count} 个唯一账号凭据。");
+            var (merged, count) = await Task.Run(() =>
+            {
+                var text = System.IO.File.ReadAllText(fileName);
+                var combined = string.IsNullOrWhiteSpace(existing)
+                    ? text
+                    : existing + Environment.NewLine + text;
+                var entries = AccountImport.ExtractEntries(combined);
+                return (combined, entries.Count);
+            });
+            if (_closed) return;
+            TokenBox.Text = merged;
+            SetStatus($"已加载文件，检测到 {count} 个唯一账号凭据。");
         }
         catch (Exception ex)
         {

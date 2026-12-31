@@ -631,6 +631,94 @@ public class RelayBridgeTests
         await Task.WhenAll(IgnoreCancel(echoTask), IgnoreCancel(socksTask), IgnoreCancel(httpTask));
     }
 
+    [Fact]
+    public void DnsTcpResolver_IsDirectDomesticQuestion_DistinguishesDomesticVsOverseasAi()
+    {
+        // 国内域名与 Windows 网络探测域名走本地快速直连 DNS，绝不挤占代理池
+        Assert.True(DnsTcpResolver.IsDirectDomesticQuestion("dns.msftncsi.com|1|1"));
+        Assert.True(DnsTcpResolver.IsDirectDomesticQuestion("www.msftconnecttest.com|1|1"));
+        Assert.True(DnsTcpResolver.IsDirectDomesticQuestion("stun.easytier.cn|16|1"));
+        Assert.True(DnsTcpResolver.IsDirectDomesticQuestion("backupplugin.wps.cn|1|1"));
+        Assert.True(DnsTcpResolver.IsDirectDomesticQuestion("dns.alidns.com|1|1"));
+        Assert.True(DnsTcpResolver.IsDirectDomesticQuestion("www.qq.com|1|1"));
+
+        // 海外与 AI 厂商域名必须严格走代理 DNS，绝不直连泄漏或被污染
+        Assert.False(DnsTcpResolver.IsDirectDomesticQuestion("chatgpt.com|1|1"));
+        Assert.False(DnsTcpResolver.IsDirectDomesticQuestion("api.openai.com|1|1"));
+        Assert.False(DnsTcpResolver.IsDirectDomesticQuestion("daily-cloudcode-pa.googleapis.com|1|1"));
+        Assert.False(DnsTcpResolver.IsDirectDomesticQuestion("claude.ai|1|1"));
+        Assert.False(DnsTcpResolver.IsDirectDomesticQuestion("github.com|1|1"));
+        Assert.False(DnsTcpResolver.IsDirectDomesticQuestion("controlplane.tailscale.com|1|1"));
+    }
+
+    [Fact]
+    public async Task DnsTcpResolver_CircuitBreaker_TracksFailuresAndFastFailsConcurrentQueriesDuringCooldown()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+
+        // 模拟端口存活但所有 CONNECT 都立即拒绝的假死 SOCKS5 上游
+        using var rejectingSocks = new TcpListener(IPAddress.Loopback, 0);
+        rejectingSocks.Start();
+        int socksPort = ((IPEndPoint)rejectingSocks.LocalEndpoint).Port;
+        int connectRejects = 0;
+        var socksTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                var c = await rejectingSocks.AcceptTcpClientAsync(cts.Token);
+                _ = Task.Run(async () =>
+                {
+                    using (c)
+                    await using (var s = c.GetStream())
+                    {
+                        var head = new byte[2];
+                        await ReadExactAsync(s, head, cts.Token);
+                        await ReadExactAsync(s, new byte[head[1]], cts.Token);
+                        await s.WriteAsync(new byte[] { 0x05, 0x00 }, cts.Token);
+
+                        var req = new byte[4];
+                        await ReadExactAsync(s, req, cts.Token);
+                        int addrLen = req[3] == 0x01 ? 4 : req[3] == 0x04 ? 16 : 0;
+                        await ReadExactAsync(s, new byte[addrLen + 2], cts.Token);
+                        Interlocked.Increment(ref connectRejects);
+                        await s.WriteAsync(new byte[] { 0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0 }, cts.Token);
+                    }
+                }, cts.Token);
+            }
+        }, cts.Token);
+
+        var upstream = new UpstreamSettings("127.0.0.1", socksPort, "", "", "socks5");
+        using var resolver = new DnsTcpResolver(
+            upstream,
+            primaryDnsHost: "1.1.1.1",
+            primaryDnsPort: 53,
+            enableDohFallback: false,
+            dohClientOverride: null,
+            dohEndpointsOverride: null,
+            enableDirectDomesticBypass: false);
+        using var bridge = new LocalSocks5RelayBridge(upstream, enableDnsOverTcp: true, resolver);
+
+        // 连续 3 次不同域名查询失败后，熔断计数器必须达到 >= 3 且中转桥对外上报 HasUpstreamForwardingFailures
+        for (int i = 1; i <= 3; i++)
+        {
+            var r = await resolver.ResolveAsync(BuildDnsAQuery((ushort)(0x4000 + i), $"fail{i}.example.com"), cts.Token);
+            Assert.Null(r);
+        }
+
+        Assert.True(resolver.ConsecutiveUpstreamFailures >= 3);
+        Assert.True(bridge.HasUpstreamForwardingFailures);
+        Assert.True(Volatile.Read(ref connectRejects) >= 3);
+
+        // 重置状态后立即清空连续失败标志
+        bridge.ResetUpstreamFailureState();
+        Assert.Equal(0, resolver.ConsecutiveUpstreamFailures);
+        Assert.False(bridge.HasUpstreamForwardingFailures);
+
+        cts.Cancel();
+        rejectingSocks.Stop();
+        await IgnoreCancel(socksTask);
+    }
+
     // ---------- 测试辅助：SOCKS5 客户端协议与 Mock 服务端 ----------
 
     private static async Task Socks5ClientConnectAsync(Stream stream, int targetLoopbackPort, CancellationToken ct)

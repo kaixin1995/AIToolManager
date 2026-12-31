@@ -24,30 +24,72 @@ public sealed class DnsTcpResolver : IDisposable
         "https://8.8.8.8/dns-query",
     };
 
+    private static readonly string[] DirectDomesticDnsServers =
+    {
+        "223.5.5.5",
+        "119.29.29.29",
+    };
+
+    /// <summary>
+    /// 明确的国内直连域名与 Windows 网络连通性探测域名（绝不含任何海外 AI 厂商域名）：
+    /// 因 AIToolManager.exe 本身在 Bypass 白名单中，直接经本地 UDP:53 解析这些域名耗时仅 ~15ms、永不回环，
+    /// 彻底避免非 AI 后台流量（Windows NCSI / EasyTier / WPS / 阿里 DNS 引导等）挤占代理池或在上游波动时引发系统假断网。
+    /// </summary>
+    private static readonly string[] DirectDomesticDomainSuffixes =
+    {
+        ".cn",
+        "dns.msftncsi.com",
+        "msftconnecttest.com",
+        "alidns.com",
+        "aliyun.com",
+        "aliyuncs.com",
+        "qq.com",
+        "baidu.com",
+        "bilibili.com",
+        "miwifi.com",
+        "taobao.com",
+        "jd.com",
+        "163.com",
+        "dingtalk.com",
+    };
+
     private sealed record CacheEntry(byte[] ResponsePayload, DateTimeOffset FreshUntil, DateTimeOffset StaleUntil);
 
     private readonly UpstreamSettings _upstream;
     private readonly IReadOnlyList<(string Host, int Port)> _dnsServers;
     private readonly IReadOnlyList<string> _dohEndpoints;
     private readonly bool _enableDohFallback;
+    private readonly bool _enableDirectDomesticBypass;
     private readonly HttpClient? _dohClient;
     private readonly bool _ownsDohClient;
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, Task<byte[]?>> _inFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _upstreamConcurrencyGate = new(12, 12);
     private long _preferDohUntilUtcTicks;
+    private long _degradedUntilUtcTicks;
+    private int _consecutiveUpstreamFailures;
+    private int _degradedProbing;
     private int _tcp53Probing;
     private int _loggedFirstSuccess;
     private int _disposed;
 
     public int PrimaryDnsPort { get; }
+    public int ConsecutiveUpstreamFailures => Volatile.Read(ref _consecutiveUpstreamFailures);
+
+    public void ResetUpstreamFailureState()
+    {
+        Interlocked.Exchange(ref _consecutiveUpstreamFailures, 0);
+        Interlocked.Exchange(ref _degradedUntilUtcTicks, 0);
+    }
 
     public DnsTcpResolver(
         UpstreamSettings upstream,
         string primaryDnsHost = "1.1.1.1",
         int primaryDnsPort = 53,
         bool enableDohFallback = true)
-        : this(upstream, primaryDnsHost, primaryDnsPort, enableDohFallback, dohClientOverride: null, dohEndpointsOverride: null)
+        : this(upstream, primaryDnsHost, primaryDnsPort, enableDohFallback,
+            dohClientOverride: null, dohEndpointsOverride: null,
+            enableDirectDomesticBypass: !IsLoopbackDnsHost(primaryDnsHost))
     {
     }
 
@@ -57,10 +99,12 @@ public sealed class DnsTcpResolver : IDisposable
         int primaryDnsPort,
         bool enableDohFallback,
         HttpClient? dohClientOverride,
-        IReadOnlyList<string>? dohEndpointsOverride)
+        IReadOnlyList<string>? dohEndpointsOverride,
+        bool enableDirectDomesticBypass = false)
     {
         _upstream = upstream;
         _enableDohFallback = enableDohFallback;
+        _enableDirectDomesticBypass = enableDirectDomesticBypass;
         _dohEndpoints = dohEndpointsOverride is { Count: > 0 } ? dohEndpointsOverride : DefaultDohEndpoints;
 
         var primaryHost = string.IsNullOrWhiteSpace(primaryDnsHost) ? "1.1.1.1" : primaryDnsHost.Trim();
@@ -125,21 +169,56 @@ public sealed class DnsTcpResolver : IDisposable
 
     private async Task<byte[]?> ResolveAndCacheAsync(byte[] query, string cacheKey, CancellationToken ct)
     {
-        var resp = await ResolveUpstreamAsync(query, cacheKey, ct).ConfigureAwait(false);
+        // 明确国内域名与 Windows 连通性探测域名：优先直连国内 DNS（~15ms，不挤占代理池且防死锁），失败再回退上游代理
+        if (_enableDirectDomesticBypass && IsDirectDomesticQuestion(cacheKey))
+        {
+            var directResp = await QueryDirectDomesticUdpAsync(query, ct).ConfigureAwait(false);
+            if (directResp is { Length: >= 12 })
+            {
+                CacheResponseIfValid(cacheKey, directResp);
+                return directResp;
+            }
+        }
+
+        // 上游 DNS 熔断冷却期内：若已有历史缓存直接秒返 Stale-If-Error，避免 12 路并发全部卡死在超时重试上；
+        // 仅放行单飞探测验证上游是否恢复。
+        long nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        bool inDegradedCooldown = nowTicks < Interlocked.Read(ref _degradedUntilUtcTicks);
+        bool acquiredDegradedProbe = false;
+        if (inDegradedCooldown)
+        {
+            acquiredDegradedProbe = Interlocked.CompareExchange(ref _degradedProbing, 1, 0) == 0;
+            if (!acquiredDegradedProbe)
+            {
+                if (TryGetStaleCached(cacheKey, out var fastStale))
+                    return fastStale;
+                return null;
+            }
+        }
+
+        byte[]? resp;
+        try
+        {
+            resp = await ResolveUpstreamAsync(query, cacheKey, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (acquiredDegradedProbe)
+                Interlocked.Exchange(ref _degradedProbing, 0);
+        }
+
         if (resp is { Length: >= 12 })
         {
-            int rcode = resp[3] & 0x0F;
-            // NOERROR(0) 正常缓存 300s（5 分钟）+ 故障兜底保留 60 分钟；NXDOMAIN(3) 缓存 20s；SERVFAIL 等不缓存
-            if (rcode is 0 or 3)
-            {
-                var now = DateTimeOffset.UtcNow;
-                var freshTtl = rcode == 0 ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(20);
-                var staleTtl = rcode == 0 ? TimeSpan.FromMinutes(60) : TimeSpan.FromSeconds(20);
-                if (_cache.Count > 2048)
-                    PruneExpiredCache();
-                _cache[cacheKey] = new CacheEntry(resp, now.Add(freshTtl), now.Add(staleTtl));
-            }
+            Interlocked.Exchange(ref _consecutiveUpstreamFailures, 0);
+            Interlocked.Exchange(ref _degradedUntilUtcTicks, 0);
+            CacheResponseIfValid(cacheKey, resp);
             return resp;
+        }
+
+        int fails = Interlocked.Increment(ref _consecutiveUpstreamFailures);
+        if (fails >= 3)
+        {
+            Interlocked.Exchange(ref _degradedUntilUtcTicks, DateTimeOffset.UtcNow.AddSeconds(8).UtcTicks);
         }
 
         // Stale-If-Error：上游短暂闪断或超时期间，若本地仍有历史有效解析记录，优先返回过期缓存防止客户端报 no such host
@@ -149,6 +228,74 @@ public sealed class DnsTcpResolver : IDisposable
             return stalePayload;
         }
 
+        return null;
+    }
+
+    private void CacheResponseIfValid(string cacheKey, byte[] resp)
+    {
+        int rcode = resp[3] & 0x0F;
+        // NOERROR(0) 正常缓存 300s（5 分钟）+ 故障兜底保留 60 分钟；NXDOMAIN(3) 缓存 20s；SERVFAIL 等不缓存
+        if (rcode is 0 or 3)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var freshTtl = rcode == 0 ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(20);
+            var staleTtl = rcode == 0 ? TimeSpan.FromMinutes(60) : TimeSpan.FromSeconds(20);
+            if (_cache.Count > 2048)
+                PruneExpiredCache();
+            _cache[cacheKey] = new CacheEntry(resp, now.Add(freshTtl), now.Add(staleTtl));
+        }
+    }
+
+    internal static bool IsDirectDomesticQuestion(string cacheKey)
+    {
+        int sep = cacheKey.IndexOf('|');
+        string host = (sep > 0 ? cacheKey[..sep] : cacheKey).Trim().TrimEnd('.').ToLowerInvariant();
+        if (host.Length == 0) return false;
+        foreach (string suffix in DirectDomesticDomainSuffixes)
+        {
+            if (suffix.StartsWith('.'))
+            {
+                if (host.EndsWith(suffix, StringComparison.Ordinal))
+                    return true;
+            }
+            else if (host.Equals(suffix, StringComparison.Ordinal)
+                || host.EndsWith("." + suffix, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsLoopbackDnsHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return false;
+        var h = host.Trim();
+        return h.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || (IPAddress.TryParse(h, out var ip) && IPAddress.IsLoopback(ip));
+    }
+
+    private static async Task<byte[]?> QueryDirectDomesticUdpAsync(byte[] query, CancellationToken ct)
+    {
+        foreach (string server in DirectDomesticDnsServers)
+        {
+            if (ct.IsCancellationRequested) return null;
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(1500));
+            try
+            {
+                using var udp = new UdpClient(AddressFamily.InterNetwork);
+                udp.Connect(IPAddress.Parse(server), 53);
+                await udp.SendAsync(query, timeoutCts.Token).ConfigureAwait(false);
+                var result = await udp.ReceiveAsync(timeoutCts.Token).ConfigureAwait(false);
+                if (result.Buffer.Length >= 12)
+                    return result.Buffer;
+            }
+            catch
+            {
+                // 尝试下一个国内直连 DNS
+            }
+        }
         return null;
     }
 
@@ -274,7 +421,7 @@ public sealed class DnsTcpResolver : IDisposable
     private async Task<byte[]?> QueryDnsOverTcpViaProxyAsync(byte[] query, string dnsHost, int dnsPort, CancellationToken ct)
     {
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(2200));
+        timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(1800));
 
         try
         {
@@ -333,7 +480,7 @@ public sealed class DnsTcpResolver : IDisposable
     {
         if (_dohClient is null) return null;
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(3));
         try
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, dohUrl);
@@ -365,7 +512,7 @@ public sealed class DnsTcpResolver : IDisposable
             {
                 Proxy = proxy,
                 UseProxy = true,
-                ConnectTimeout = TimeSpan.FromSeconds(5),
+                ConnectTimeout = TimeSpan.FromSeconds(3),
                 PooledConnectionLifetime = TimeSpan.FromMinutes(3),
                 ConnectCallback = async (ctx, ct) =>
                 {
@@ -374,7 +521,7 @@ public sealed class DnsTcpResolver : IDisposable
                     return new NetworkStream(sock, ownsSocket: true);
                 },
             };
-            return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
+            return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(4) };
         }
         catch
         {
