@@ -425,20 +425,26 @@ public partial class AccountsViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(IsAntigravityTab))]
     [NotifyPropertyChangedFor(nameof(IsGoogleAiToolTab))]
     [NotifyPropertyChangedFor(nameof(IsCodexTab))]
-    private string _activeProviderTab = "antigravity"; // antigravity | google-aitool | codex
+    [NotifyPropertyChangedFor(nameof(IsWarmupTab))]
+    [NotifyPropertyChangedFor(nameof(ShowAutoRefreshBar))]
+    private string _activeProviderTab = "antigravity"; // antigravity | google-aitool | codex | warmup
 
     public GoogleAiToolAccountsViewModel GoogleCloud { get; } = new();
     public CodexAccountsViewModel Codex { get; } = new();
+    public QuotaWarmupViewModel Warmup { get; } = new();
 
     public bool IsLocalStandaloneMode => !IsAiToolSyncEnabled;
     public bool IsAntigravityTab => string.Equals(ActiveProviderTab, "antigravity", StringComparison.OrdinalIgnoreCase);
     public bool IsGoogleAiToolTab => string.Equals(ActiveProviderTab, "google-aitool", StringComparison.OrdinalIgnoreCase);
     public bool IsCodexTab => string.Equals(ActiveProviderTab, "codex", StringComparison.OrdinalIgnoreCase);
+    public bool IsWarmupTab => string.Equals(ActiveProviderTab, "warmup", StringComparison.OrdinalIgnoreCase);
+    public bool ShowAutoRefreshBar => !IsWarmupTab;
 
     public AccountsViewModel()
     {
         Codex.Toast += msg => Toast?.Invoke(msg);
         GoogleCloud.Toast += msg => Toast?.Invoke(msg);
+        Warmup.Toast += msg => Toast?.Invoke(msg);
         GoogleCloud.AccountSwitchedAsync += async () =>
         {
             await RefreshAsync();
@@ -452,11 +458,13 @@ public partial class AccountsViewModel : ObservableObject, IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         GoogleCloud.Dispose();
         Codex.Dispose();
+        Warmup.Dispose();
     }
 
     /// <summary>
     /// 按当前 AI-Tool 联动开关同步账号页模式（本地模式与 AI-Tool 云端模式二选一互斥）：
     /// 开启 AI-Tool 时隐藏本地账号页签并默认进入 Antigravity (AI-Tool)；关闭时回到纯本地独立模式。
+    /// 定时唤醒（warmup）页签在两种模式下均可用。
     /// </summary>
     public void SyncAiToolModeFromConfig(bool autoLoadIfEmpty = true)
     {
@@ -475,20 +483,30 @@ public partial class AccountsViewModel : ObservableObject, IDisposable
                     _ = GoogleCloud.LoadFromAiToolAsync();
                 else if (IsCodexTab && Codex.TotalCount == 0 && !Codex.IsLoading)
                     _ = Codex.LoadFromAiToolAsync();
+                else if (IsWarmupTab && Warmup.Candidates.Count == 0 && !Warmup.IsBusy)
+                    _ = Warmup.RefreshCandidatesAsync();
             }
         }
         else
         {
-            if (!IsAntigravityTab)
+            if (!IsAntigravityTab && !IsWarmupTab)
                 ActiveProviderTab = "antigravity";
         }
     }
 
     [RelayCommand]
-    private async Task SwitchProviderTabAsync(string tab)
+    public async Task SwitchProviderTabAsync(string tab)
     {
         bool enabled = AppServices.Config?.AiToolSync?.Enabled == true;
         IsAiToolSyncEnabled = enabled;
+
+        if (string.Equals(tab, "warmup", StringComparison.OrdinalIgnoreCase))
+        {
+            ActiveProviderTab = "warmup";
+            Warmup.LoadConfigToFields();
+            await Warmup.RefreshCandidatesAsync();
+            return;
+        }
 
         if (!enabled)
         {

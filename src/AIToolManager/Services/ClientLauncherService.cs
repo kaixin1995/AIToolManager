@@ -5,6 +5,7 @@ using System.Windows;
 using AIToolManager.App.Views.Dialogs;
 using Core.Accounts.AiToolSync;
 using Core.Accounts.Switching;
+using Core.Accounts.Warmup;
 using Core.Common.Discovery;
 using Core.Common.Logging;
 using Core.Enhancement;
@@ -126,6 +127,79 @@ public static class ClientLauncherService
         string debugArgs = !isCli ? DebugPortArgumentsFor(exePath) : "";
         string combinedArgs = string.Join(" ", new[] { debugArgs, customExtraArguments?.Trim() }.Where(s => !string.IsNullOrWhiteSpace(s)));
         return await StartExecutableAsync(displayName, exePath!, isCli, injectRelayProxy: requireProxyGuard, combinedArgs, toast);
+    }
+
+    /// <summary>
+    /// 启动凭证物理隔离的独立 agy CLI 终端（通过 AGY_ADC_AUTH=1 + 专属 profileDir，绝不影响桌面版登录状态与 ~/.gemini/）。
+    /// </summary>
+    public static async Task<bool> LaunchIsolatedAgyCliAsync(
+        InteractiveCliLaunchSpec spec,
+        Func<Task> startProxyAsync,
+        Action<string>? toast = null)
+    {
+        if (!await EnsureProxyReadyIfRequiredAsync(spec.WindowTitle, requireProxyGuard: true, startProxyAsync, toast))
+            return false;
+
+        try
+        {
+            int? hijackPort = ResolveActiveHijackRelayPort(injectRelayProxy: true);
+            await Task.Run(() =>
+            {
+                string safeTitle = (spec.WindowTitle ?? "agy CLI (隔离)").Replace("\"", "'");
+                string workDir = Directory.Exists(spec.WorkingDirectory)
+                    ? spec.WorkingDirectory
+                    : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string argSuffix = string.IsNullOrWhiteSpace(spec.Arguments) ? "" : $" {spec.Arguments.Trim()}";
+
+                // 写入不含任何凭据的启动脚本，规避 cmd.exe /C start 嵌套双引号在路径含空格时解析断裂的问题
+                Directory.CreateDirectory(spec.ProfileDirectory);
+                string batchPath = Path.Combine(spec.ProfileDirectory, "launch-isolated-cli.cmd");
+                string batchContent = $"@echo off\r\nchcp 65001 >nul\r\n\"{spec.ExecutablePath}\"{argSuffix}\r\n";
+                File.WriteAllText(batchPath, batchContent, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+                // 外层 cmd.exe 无窗口启动并继承全部隔离环境变量，通过 start 弹出可见交互终端窗口
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/C start \"{safeTitle}\" /D \"{workDir}\" cmd.exe /K call \"{batchPath}\"",
+                    WorkingDirectory = workDir,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+
+                foreach (var k in new[] { "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT" })
+                    psi.Environment.Remove(k);
+
+                foreach (var (k, v) in spec.EnvironmentVariables)
+                    psi.Environment[k] = v;
+
+                if (hijackPort is int port && port > 0)
+                {
+                    string httpUrl = $"http://127.0.0.1:{port}";
+                    string socksUrl = $"socks5://127.0.0.1:{port}";
+                    psi.Environment["HTTP_PROXY"] = httpUrl;
+                    psi.Environment["HTTPS_PROXY"] = httpUrl;
+                    psi.Environment["ALL_PROXY"] = socksUrl;
+                    psi.Environment["http_proxy"] = httpUrl;
+                    psi.Environment["https_proxy"] = httpUrl;
+                    psi.Environment["all_proxy"] = socksUrl;
+                    psi.Environment["NO_PROXY"] = EnvNoProxyList;
+                    psi.Environment["no_proxy"] = EnvNoProxyList;
+                }
+
+                Process.Start(psi);
+            });
+
+            AppLog.Info($"[独立 CLI] 已为 {spec.AccountLabel} 打开隔离凭证终端（profile: {spec.ProfileDirectory}）");
+            toast?.Invoke($"已打开「{spec.AccountLabel}」独立隔离 CLI 终端（不影响桌面版登录）");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error($"[独立 CLI] 启动失败：{ex.Message}", ex);
+            toast?.Invoke($"启动独立 CLI 失败：{ex.Message}");
+            return false;
+        }
     }
 
     /// <summary>

@@ -456,7 +456,8 @@ public sealed class CodexUsageCollector
                             ? $"resp:{responseId}"
                             : $"ord:{threadId}:{turnId}:{ordinal}:{lineIdx}";
 
-                        var resolvedAccount = _switcher.ResolveAccountAt(eventTs, workspaceAccountId);
+                        // 按请求发生时刻从切号时间线归属（严禁传 session_meta.creator_account_id 覆写：旧会话切号续聊时 creator_account_id 不会变化）
+                        var resolvedAccount = _switcher.ResolveAccountAt(eventTs);
                         if (resolvedAccount is not null && !string.IsNullOrWhiteSpace(resolvedAccount.AiToolAccountId))
                         {
                             // 1. 综合 rollout item_completed(started_at_ms) 与 logs_*.sqlite(output_item.added) 取最早首输出时刻
@@ -788,11 +789,10 @@ public sealed class CodexUsageCollector
             var ts = DateTimeOffset.FromUnixTimeSeconds(completedAt > 0 ? completedAt : startedAt);
             if (ts < minTimestampUtc) continue;
 
-            string? accountHint = meta.CreatorAccountId;
-            if (string.IsNullOrWhiteSpace(accountHint) && rolloutModelIndex.ThreadAccounts.TryGetValue(threadId, out var ra))
-                accountHint = ra;
-
-            var acct = _switcher.ResolveAccountAt(ts, accountHint);
+            // 归属判定优先使用该 turn 的发起时刻 startedAt（若切号重启打断了旧账号正在执行的 turn，应归属给发起该 turn 的旧账号），
+            // 且绝不传 state_5.sqlite 的静态 creator_account_id，避免切号后在旧会话继续对话时误算回建会话时的旧账号。
+            var attributionTs = DateTimeOffset.FromUnixTimeSeconds(startedAt > 0 ? startedAt : completedAt);
+            var acct = _switcher.ResolveAccountAt(attributionTs);
             if (acct is null || string.IsNullOrWhiteSpace(acct.AiToolAccountId)) continue;
 
             // 模型解析优先级（严禁编造虚假的 "codex" 模型名污染统计）：

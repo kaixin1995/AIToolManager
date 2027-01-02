@@ -259,7 +259,8 @@ public sealed class CodexLocalSwitchService
             if (ensureOfficialConfig)
                 didClean = EnsurePureOfficialConfig(out _);
 
-            string lastRefresh = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
+            var switchedAtUtc = DateTimeOffset.UtcNow;
+            string lastRefresh = switchedAtUtc.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
             var authDoc = new CodexAuthDotJson
             {
                 AuthMode = "chatgpt",
@@ -284,7 +285,7 @@ public sealed class CodexLocalSwitchService
 
             RecordTimelineEntry(new CodexTimelineEntry
             {
-                SwitchedAtUtc = DateTimeOffset.UtcNow,
+                SwitchedAtUtc = switchedAtUtc,
                 AiToolAccountId = lease.Id,
                 LinkedSiteId = lease.LinkedSiteId,
                 Email = lease.Email,
@@ -383,41 +384,31 @@ public sealed class CodexLocalSwitchService
         }
     }
 
-    /// <summary>按事件发生时刻在时间线中定位当时激活的 AI-Tool Codex 账号（若给定 workspaceAccountId 优先匹配）。</summary>
+    /// <summary>
+    /// 按事件发生时刻在切号时间线中定位当时激活的 AI-Tool Codex 账号：
+    /// 1. 切号时间线始终是第一权威——Codex 仅在新建会话时把 creator_account_id 写入 session_meta 与 state_5.sqlite，
+    ///    切号后在原有旧会话继续对话时不会更新该字段，且同 Team 下多个账号共享同一 workspaceAccountId，
+    ///    因此绝不能用静态会话 creator_account_id 反向覆盖当前切号时间线；
+    /// 2. 严格按 SwitchedAtUtc &lt;= eventUtc 命中最近一次切换，避免切号前几秒内旧账号的最后一次请求或 429 失败被新账号误抢；
+    /// 3. 仅当事件早于时间线首条记录时，对首条记录保留 5 秒微容差以吸收整数秒截断。
+    /// </summary>
     public CodexTimelineEntry? ResolveAccountAt(DateTimeOffset eventUtc, string? workspaceAccountId = null)
     {
+        _ = workspaceAccountId;
         lock (_timelineGate)
         {
             if (_timeline.Count == 0) return null;
 
-            // 1. 找到 <= eventUtc 最近一次切换
-            CodexTimelineEntry? best = null;
             for (int i = _timeline.Count - 1; i >= 0; i--)
             {
-                if (_timeline[i].SwitchedAtUtc <= eventUtc.AddSeconds(5))
-                {
-                    best = _timeline[i];
-                    break;
-                }
+                if (_timeline[i].SwitchedAtUtc <= eventUtc)
+                    return _timeline[i];
             }
 
-            if (best is not null && (string.IsNullOrWhiteSpace(workspaceAccountId)
-                || string.Equals(best.WorkspaceAccountId, workspaceAccountId, StringComparison.OrdinalIgnoreCase)))
-            {
-                return best;
-            }
+            if (_timeline[0].SwitchedAtUtc <= eventUtc.AddSeconds(5))
+                return _timeline[0];
 
-            // 2. 若提供了 workspaceAccountId，兜底匹配同一 workspace 最近一条
-            if (!string.IsNullOrWhiteSpace(workspaceAccountId))
-            {
-                for (int i = _timeline.Count - 1; i >= 0; i--)
-                {
-                    if (string.Equals(_timeline[i].WorkspaceAccountId, workspaceAccountId, StringComparison.OrdinalIgnoreCase))
-                        return _timeline[i];
-                }
-            }
-
-            return best;
+            return null;
         }
     }
 

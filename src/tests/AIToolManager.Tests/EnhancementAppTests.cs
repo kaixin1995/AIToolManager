@@ -659,6 +659,96 @@ public class EnhancementAppTests
         Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
     }
 
+    [Fact]
+    public void Quota_warmup_view_renders_cleanly_at_compact_and_regular_sizes()
+    {
+        var problems = new List<string>();
+        var vm = AppTestHost.RunOnUi(() =>
+        {
+            var warmupVm = new QuotaWarmupViewModel();
+            warmupVm.Candidates.Add(new WarmupCandidateRowVm(
+                new Core.Accounts.Warmup.WarmupAccountCandidate
+                {
+                    Id = "warmup-layout-1",
+                    Provider = Core.Accounts.Warmup.WarmupProviderKind.Antigravity,
+                    DisplayName = "Demo Pro Account",
+                    Email = "demo-user@example.com",
+                    PlanTier = "PRO",
+                    IsAiToolManaged = true,
+                    IsProxyActiveInAiTool = false,
+                    IsHealthy = true,
+                    GeminiPool = new Core.Accounts.Warmup.WarmupPoolSnapshot(
+                        "gemini", true, 100, DateTimeOffset.UtcNow.AddDays(6),
+                        true, 95, DateTimeOffset.UtcNow.AddHours(4)),
+                },
+                isSelected: true,
+                isEligibleInCurrentScope: true,
+                track: null,
+                selectionChanged: (_, _) => { }));
+            warmupVm.History.Add(new WarmupHistoryRowVm(new Core.Accounts.Warmup.WarmupHistoryEntry
+            {
+                TimestampUtc = DateTimeOffset.UtcNow,
+                AccountDisplayName = "Demo Pro Account",
+                TriggerReason = "周期轮询",
+                Model = "gemini-4-carbon-low",
+                Prompt = "Reply with only the number: 12 + 34 = ?",
+                Success = true,
+                DurationMs = 1850,
+                ResponsePreview = "46",
+            }));
+            return warmupVm;
+        });
+
+        var window = AppTestHost.RunOnUi(() =>
+        {
+            var view = new QuotaWarmupView { DataContext = vm, Margin = new Thickness(18, 14, 18, 16) };
+            var win = new Window
+            {
+                Content = view,
+                Width = 720,
+                Height = 640,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -20000,
+                Top = -20000,
+                ShowInTaskbar = false,
+                ShowActivated = false,
+            };
+            win.Show();
+            return win;
+        });
+
+        try
+        {
+            AppTestHost.RunOnUi(() =>
+            {
+                var view = (FrameworkElement)window.Content;
+                foreach (var (w, h) in new[] { (720.0, 640.0), (960.0, 720.0) })
+                {
+                    window.Width = w;
+                    window.Height = h;
+                    window.UpdateLayout();
+                    string size = $"{w:0}×{h:0}";
+                    CollectTextProblems(Descendants(view).OfType<TextBlock>(), view, size, "accounts/warmup", problems);
+                }
+
+                // 切到 Codex 预留子页签也检查一次
+                vm.SwitchSubTabCommand.Execute("codex");
+                window.UpdateLayout();
+                CollectTextProblems(Descendants(view).OfType<TextBlock>(), view, "720×640", "accounts/warmup-codex", problems);
+            });
+        }
+        finally
+        {
+            AppTestHost.RunOnUi(() =>
+            {
+                window.Close();
+                vm.Dispose();
+            });
+        }
+
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
     /// <summary>把「当前会话」卡片填上接近真实上限的数值：长模型名、长阶段说明、位数多的数字，头部同时出现两个按钮。</summary>
     private static void FillCurrentSessionCard(EnhancementViewModel vm)
     {

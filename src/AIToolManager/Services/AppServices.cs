@@ -9,6 +9,7 @@ using Core.Accounts.OAuth;
 using Core.Accounts.Quota;
 using Core.Accounts.Storage;
 using Core.Accounts.Switching;
+using Core.Accounts.Warmup;
 using Core.Common.Config;
 using Core.Common.Logging;
 using Core.Common.Utils;
@@ -44,6 +45,9 @@ public static class AppServices
     public static GoogleAiToolSwitchService GoogleAiToolSwitcher { get; private set; } = null!;
     public static GoogleUsageCollector GoogleUsageCollector { get; private set; } = null!;
     public static CodexSyncBackgroundWorker CodexSyncWorker { get; private set; } = null!;
+    public static AntigravityCliWarmupProvider AntigravityWarmupProvider { get; private set; } = null!;
+    public static CodexWarmupProviderStub CodexWarmupProvider { get; private set; } = null!;
+    public static QuotaWarmupScheduler WarmupScheduler { get; private set; } = null!;
 
     // ---- Antigravity 增强（注入脚本 + 本地会话统计）----
     /// <summary>增强数据目录：settings.json、pricing.json、quota-samples.json、account-timeline.json 等。</summary>
@@ -89,6 +93,8 @@ public static class AppServices
         Config = ConfigStore.Load();
         Config.QuickLaunch ??= new QuickLaunchConfig();
         Config.QuickLaunch.EnsureInitialized();
+        Config.QuotaWarmup ??= new QuotaWarmupConfig();
+        Config.QuotaWarmup.EnsureNormalized();
         int retentionDays = Config.General.EffectiveDataRetentionDays;
         AppLog.ApplyRetention(AppPaths.LogsDirectory, retentionDays);
 
@@ -130,6 +136,25 @@ public static class AppServices
             CodexUsageCollector,
             GoogleUsageCollector);
         CodexSyncWorker.Start();
+
+        AntigravityWarmupProvider = new AntigravityCliWarmupProvider(
+            () => Config,
+            AccountStore,
+            () => QuotaRefresher,
+            AiToolSyncClient,
+            () => Config?.Proxy?.ForceHijackAppProxy != false
+                  && Proxy?.State == ProxyState.Started
+                  && Proxy.ActiveRelayPort is > 0
+                ? Proxy.ActiveRelayPort
+                : null,
+            AppPaths.WarmupProfilesDirectory);
+        CodexWarmupProvider = new CodexWarmupProviderStub();
+        WarmupScheduler = new QuotaWarmupScheduler(
+            () => Config,
+            AntigravityWarmupProvider,
+            AppPaths.WarmupStatePath,
+            RefreshQuotaAfterWarmupAsync);
+        WarmupScheduler.Start();
 
         InitializeEnhancement();
         _lastAppliedRetentionDays = retentionDays;
@@ -452,6 +477,7 @@ public static class AppServices
             catch (Exception ex) { AppLog.Warn($"退出停止增强宿主异常：{ex.Message}"); }
         }
 
+        try { WarmupScheduler?.Dispose(); } catch { }
         try { CodexSyncWorker?.Dispose(); } catch { }
         try { TrafficStats?.Dispose(); } catch { }
         try { TrafficHistory?.Flush(Config?.General?.EffectiveDataRetentionDays ?? 30); } catch { }
@@ -498,6 +524,24 @@ public static class AppServices
                 s.RequestedAtUtc));
         }
         return list;
+    }
+
+    private static async Task RefreshQuotaAfterWarmupAsync(WarmupAccountCandidate candidate, CancellationToken ct)
+    {
+        if (candidate.IsAiToolManaged)
+        {
+            var sync = Config?.AiToolSync;
+            string? token = SyncTokenProtector.Unprotect(sync?.ProtectedSyncToken);
+            if (sync is null || !sync.Enabled || string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(sync.BaseUrl))
+                return;
+            await AiToolSyncClient.RefreshGoogleQuotaAsync(sync.BaseUrl, token, sync.ClientId, candidate.Id, ct).ConfigureAwait(false);
+            return;
+        }
+
+        var local = await Task.Run(() => AccountStore.GetById(candidate.Id), ct).ConfigureAwait(false);
+        if (local is null) return;
+        await QuotaRefresher.RefreshWithAutoRetryAsync(
+            local, acc => Task.Run(() => AccountStore.Save(acc), ct)).ConfigureAwait(false);
     }
 
     private static QuotaRefresher BuildRefresher() => new(GetSelfProxyOptions());

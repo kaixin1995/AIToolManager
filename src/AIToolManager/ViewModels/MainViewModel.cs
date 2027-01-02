@@ -223,6 +223,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             new() { Id = "nav-dashboard", Title = "切换到：仪表盘", Category = "导航", Shortcut = "Alt+1", Keywords = "dashboard 首页 总览", Execute = () => Navigate("dashboard") },
             new() { Id = "nav-accounts", Title = "切换到：账号管理", Category = "导航", Shortcut = "Alt+2", Keywords = "accounts 切号 antigravity codex", Execute = () => Navigate("accounts") },
+            new() { Id = "nav-warmup", Title = "切换到：账号定时唤醒（额度预热）", Category = "导航", Shortcut = "", Keywords = "warmup schedule 定时 唤醒 预热 agy cli", Execute = () => { Navigate("accounts"); _ = Accounts.SwitchProviderTabCommand.ExecuteAsync("warmup"); } },
             new() { Id = "nav-proxy", Title = "切换到：进程代理", Category = "导航", Shortcut = "Alt+3", Keywords = "proxy 代理 驱动 socks5", Execute = () => Navigate("proxy") },
             new() { Id = "nav-connections", Title = "切换到：连接监控", Category = "导航", Shortcut = "Alt+4", Keywords = "connections 出口 流量", Execute = () => Navigate("connections") },
             new() { Id = "nav-enhancement", Title = "切换到：Antigravity 增强", Category = "导航", Shortcut = "Alt+5", Keywords = "enhancement 汉化 流光", Execute = () => Navigate("enhancement") },
@@ -347,6 +348,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         ProxyVm.TargetsConfigChanged += () => Dashboard.RefreshProxySummary();
         Connections.StartProxyHandler = () => ProxyVm.StartAsync();
         Connections.EnsureProxyTargetEnabledHandler = key => ProxyVm.EnsureTargetEnabledForLaunchAsync(key);
+        Accounts.Warmup.StartProxyHandler = () => ProxyVm.StartAsync();
         Dashboard.RemoteQuotaRefreshRequested += async () =>
         {
             var result = await Accounts.RefreshAllSilentlyAsync();

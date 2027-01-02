@@ -14,6 +14,7 @@ public class AppConfig
     public UserAgentConfig UserAgent { get; set; } = new();
     public QuickLaunchConfig QuickLaunch { get; set; } = new();
     public AiToolSyncConfig AiToolSync { get; set; } = new();
+    public QuotaWarmupConfig QuotaWarmup { get; set; } = new();
 }
 
 public class AutoRefreshConfig
@@ -284,6 +285,123 @@ public class AiToolSyncConfig
     public string? CurrentGoogleEmail { get; set; }
 }
 
+/// <summary>账号定时唤醒 / 额度预热配置（先支持 Antigravity，预留 Codex 扩展槽位）。</summary>
+public class QuotaWarmupConfig
+{
+    public AntigravityWarmupConfig Antigravity { get; set; } = new();
+    public CodexWarmupConfig Codex { get; set; } = new();
+
+    public void EnsureNormalized()
+    {
+        Antigravity ??= new AntigravityWarmupConfig();
+        Antigravity.EnsureNormalized();
+        Codex ??= new CodexWarmupConfig();
+        Codex.EnsureNormalized();
+    }
+}
+
+/// <summary>Antigravity 定时唤醒（额度预热）配置，通过独立凭证隔离的 agy CLI 执行轻量算术问答。</summary>
+public class AntigravityWarmupConfig
+{
+    public const string DefaultTargetModel = "gemini-4-carbon-low";
+    public const string DefaultScheduledTimes = "08:30, 13:15, 18:00";
+    public const string ScopeDesktopOnly = "desktop-only";
+    public const string ScopeSelected = "selected";
+    public const string ScopeAll = "all";
+
+    /// <summary>后台定时唤醒总开关（默认关闭，用户按需启用）。</summary>
+    public bool Enabled { get; set; }
+
+    /// <summary>唤醒请求使用的指定模型 ID（默认最低成本轻量模型）。</summary>
+    public string TargetModel { get; set; } = DefaultTargetModel;
+
+    /// <summary>检测到周限额重置 / 恢复满额时自动触发一次轻量唤醒以启动新周期计时。</summary>
+    public bool TriggerOnWeeklyReset { get; set; } = true;
+
+    /// <summary>检测到 5H 限额重置 / 恢复满额时自动触发一次轻量唤醒。</summary>
+    public bool TriggerOnFiveHourReset { get; set; }
+
+    /// <summary>启用周期轮询触发（默认每 270 分钟 + 0~10 分钟随机抖动，即 4h30~4h40m 一轮）。</summary>
+    public bool EnableIntervalPolling { get; set; } = true;
+
+    /// <summary>周期轮询基础间隔（分钟，范围 30~10080，默认 270 = 4小时30分）。</summary>
+    public int IntervalMinutes { get; set; } = 270;
+
+    /// <summary>每轮周期轮询叠加的随机抖动上限（分钟，范围 0~120，默认 10 = +0~10分钟）。</summary>
+    public int JitterMinutes { get; set; } = 10;
+
+    /// <summary>仅当目标账号额度处于重置/满额（>=99%）时才在周期轮询中发送请求（避免无谓消耗已开工账号）。</summary>
+    public bool IntervalOnlyWhenResetOrFull { get; set; }
+
+    /// <summary>启用每日固定定时时间点（本地时区 HH:mm，逗号分隔）。</summary>
+    public bool EnableScheduledTimes { get; set; }
+
+    /// <summary>每日定时时间列表，如 "08:30, 13:15, 18:00"。</summary>
+    public string ScheduledTimes { get; set; } = DefaultScheduledTimes;
+
+    /// <summary>账号范围："desktop-only"（默认，AI-Tool 模式下仅桌面独占/非代理池账号）| "selected" | "all"。</summary>
+    public string AccountScope { get; set; } = ScopeDesktopOnly;
+
+    /// <summary>当 AccountScope == "selected" 时勾选的账号 ID 列表。</summary>
+    public List<string> SelectedAccountIds { get; set; } = new();
+
+    /// <summary>同一账号两次自动唤醒的最小冷却间隔（分钟，防重置边界死循环）。</summary>
+    public int CooldownMinutes { get; set; } = 60;
+
+    /// <summary>一轮内多账号串行执行之间的错峰延迟（秒）。</summary>
+    public int AccountStaggerSeconds { get; set; } = 10;
+
+    /// <summary>单次 agy CLI 唤醒请求超时（秒）。</summary>
+    public int RequestTimeoutSeconds { get; set; } = 90;
+
+    /// <summary>唤醒成功后延迟数秒自动刷新一次该账号远端额度，用于确认新周期已启动。</summary>
+    public bool RefreshQuotaAfterWarmup { get; set; } = true;
+
+    public void EnsureNormalized()
+    {
+        if (string.IsNullOrWhiteSpace(TargetModel))
+            TargetModel = DefaultTargetModel;
+        TargetModel = TargetModel.Trim();
+
+        IntervalMinutes = Math.Clamp(IntervalMinutes <= 0 ? 270 : IntervalMinutes, 30, 10080);
+        JitterMinutes = Math.Clamp(JitterMinutes < 0 ? 0 : JitterMinutes, 0, 120);
+        CooldownMinutes = Math.Clamp(CooldownMinutes < 5 ? 5 : CooldownMinutes, 5, 1440);
+        AccountStaggerSeconds = Math.Clamp(AccountStaggerSeconds < 0 ? 0 : AccountStaggerSeconds, 0, 300);
+        RequestTimeoutSeconds = Math.Clamp(RequestTimeoutSeconds < 15 ? 15 : RequestTimeoutSeconds, 15, 300);
+
+        var scope = AccountScope?.Trim().ToLowerInvariant();
+        AccountScope = scope is ScopeSelected or ScopeAll ? scope : ScopeDesktopOnly;
+
+        SelectedAccountIds ??= new List<string>();
+        ScheduledTimes ??= DefaultScheduledTimes;
+    }
+}
+
+/// <summary>Codex 定时唤醒配置槽位（结构预留，后续按同一套调度框架接入）。</summary>
+public class CodexWarmupConfig
+{
+    public bool Enabled { get; set; }
+    public string TargetModel { get; set; } = "";
+    public bool TriggerOnWeeklyReset { get; set; } = true;
+    public bool TriggerOnFiveHourReset { get; set; }
+    public bool EnableIntervalPolling { get; set; } = true;
+    public int IntervalMinutes { get; set; } = 270;
+    public int JitterMinutes { get; set; } = 10;
+    public bool EnableScheduledTimes { get; set; }
+    public string ScheduledTimes { get; set; } = "08:30, 13:15, 18:00";
+    public string AccountScope { get; set; } = AntigravityWarmupConfig.ScopeDesktopOnly;
+    public List<string> SelectedAccountIds { get; set; } = new();
+
+    public void EnsureNormalized()
+    {
+        TargetModel ??= "";
+        IntervalMinutes = Math.Clamp(IntervalMinutes <= 0 ? 270 : IntervalMinutes, 30, 10080);
+        JitterMinutes = Math.Clamp(JitterMinutes < 0 ? 0 : JitterMinutes, 0, 120);
+        ScheduledTimes ??= "08:30, 13:15, 18:00";
+        SelectedAccountIds ??= new List<string>();
+    }
+}
+
 /// <summary>左侧边栏多品牌快速启动配置（持久化在 config.json，支持自由配置品牌小卡片与启动项数量）。</summary>
 public class QuickLaunchConfig
 {
@@ -374,6 +492,8 @@ public static class ProxyDefaults
         config.QuickLaunch ??= new QuickLaunchConfig();
         config.QuickLaunch.EnsureInitialized();
         config.AiToolSync ??= new AiToolSyncConfig();
+        config.QuotaWarmup ??= new QuotaWarmupConfig();
+        config.QuotaWarmup.EnsureNormalized();
 
         foreach (var builtin in new[] { BuiltinRules.Antigravity, BuiltinRules.BypassUpdaters })
         {

@@ -99,6 +99,8 @@ public static class AppPaths
     public static string AccountsIndexPath => Path.Combine(DataDirectory, "accounts.json");
     public static string ConfigPath => Path.Combine(DataDirectory, "config.json");
     public static string DeviceOriginalPath => Path.Combine(DataDirectory, "device_original.json");
+    public static string WarmupProfilesDirectory => Path.Combine(DataDirectory, "warmup-profiles");
+    public static string WarmupStatePath => Path.Combine(DataDirectory, "warmup-state.json");
 
     public static string RedirectorDllPath => Path.Combine(NativeBinDirectory, "Redirector.bin");
     public static string NfDriverSysPath => Path.Combine(NativeBinDirectory, "nfdriver.sys");

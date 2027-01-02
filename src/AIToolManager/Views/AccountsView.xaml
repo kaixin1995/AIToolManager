@@ -1,7 +1,8 @@
 <UserControl x:Class="AIToolManager.App.Views.AccountsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:conv="clr-namespace:AIToolManager.App.Views">
+             xmlns:conv="clr-namespace:AIToolManager.App.Views"
+             xmlns:views="clr-namespace:AIToolManager.App.Views">
     <UserControl.Resources>
         <conv:BoolToVisibilityConverter x:Key="BoolToVisibility"/>
         <conv:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
@@ -33,6 +34,23 @@
                 </Grid.RowDefinitions>
                 <WrapPanel Grid.Row="0" VerticalAlignment="Center">
                     <TextBlock Text="账号管理" Style="{DynamicResource TextTitle}" VerticalAlignment="Center"/>
+                    <!-- 本地独立模式页签（本地账号 | 定时唤醒） -->
+                    <Border Background="{DynamicResource Brush.Elevated}" BorderBrush="{DynamicResource Brush.Border}"
+                            BorderThickness="1" CornerRadius="7" Padding="2" Margin="10,1,0,1" VerticalAlignment="Center"
+                            Visibility="{Binding IsLocalStandaloneMode, Converter={StaticResource BoolToVisibility}}">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctLocalTab" Content="本地账号"
+                                         Padding="8,3" FontSize="11"
+                                         IsChecked="{Binding IsAntigravityTab, Mode=OneWay}"
+                                         Command="{Binding SwitchProviderTabCommand}" CommandParameter="antigravity"/>
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctLocalTab" Content="定时唤醒"
+                                         Padding="8,3" FontSize="11"
+                                         ToolTip="检测到周限额重置或按周期轮询（默认 4h30~40m）通过独立隔离 agy CLI 发送极简算术问答"
+                                         IsChecked="{Binding IsWarmupTab, Mode=OneWay}"
+                                         Command="{Binding SwitchProviderTabCommand}" CommandParameter="warmup"/>
+                        </StackPanel>
+                    </Border>
+                    <!-- AI-Tool 云端联动模式页签（Antigravity (AI-Tool) | Codex (AI-Tool) | 定时唤醒） -->
                     <Border Background="{DynamicResource Brush.Elevated}" BorderBrush="{DynamicResource Brush.Border}"
                             BorderThickness="1" CornerRadius="7" Padding="2" Margin="10,1,0,1" VerticalAlignment="Center"
                             Visibility="{Binding IsAiToolSyncEnabled, Converter={StaticResource BoolToVisibility}}">
@@ -47,6 +65,11 @@
                                          ToolTip="从 AI-Tool 安全拉取 Codex 账号（纯官方配置切号 + 用量回传）"
                                          IsChecked="{Binding IsCodexTab, Mode=OneWay}"
                                          Command="{Binding SwitchProviderTabCommand}" CommandParameter="codex"/>
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="acctProviderTab" Content="定时唤醒"
+                                         Padding="8,3" FontSize="11"
+                                         ToolTip="检测到周限额重置或按周期轮询（默认 4h30~40m）通过独立隔离 agy CLI 发送极简算术问答"
+                                         IsChecked="{Binding IsWarmupTab, Mode=OneWay}"
+                                         Command="{Binding SwitchProviderTabCommand}" CommandParameter="warmup"/>
                         </StackPanel>
                     </Border>
                     <Border Style="{DynamicResource BadgeInfo}" Margin="8,1,0,1" VerticalAlignment="Center"
@@ -109,6 +132,9 @@
                 <TextBlock Grid.Row="1" Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"
                            Visibility="{Binding IsCodexTab, Converter={StaticResource BoolToVisibility}}"
                            Text="从 AI-Tool 安全拉取 Codex OAuth 凭据 · 纯官方配置直连切号 · 本地调用日志自动回传 AI-Tool"/>
+                <TextBlock Grid.Row="1" Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"
+                           Visibility="{Binding IsWarmupTab, Converter={StaticResource BoolToVisibility}}"
+                           Text="桌面与 CLI 凭据物理隔离 · 支持周/5H 重置边界自动检测、周期轮询抖动与每日定时唤醒"/>
             </Grid>
 
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
@@ -149,7 +175,8 @@
         </Grid>
 
         <!-- 自动刷新频率快捷控制条（本地模式与 AI-Tool 云端联动模式共用：AI-Tool 模式下仅经服务端刷新，绝不本机直连） -->
-        <Border Grid.Row="1" Style="{DynamicResource CardInset}" Padding="11,6" Margin="0,0,0,10">
+        <Border Grid.Row="1" Style="{DynamicResource CardInset}" Padding="11,6" Margin="0,0,0,10"
+                Visibility="{Binding ShowAutoRefreshBar, Converter={StaticResource BoolToVisibility}}">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -1323,6 +1350,12 @@
                     </Border>
                 </Border>
             </Grid>
+        </Grid>
+
+        <!-- 定时唤醒（额度预热）面板（独立模式与 AI-Tool 模式通用） -->
+        <Grid Grid.Row="1" Grid.RowSpan="3"
+              Visibility="{Binding IsWarmupTab, Converter={StaticResource BoolToVisibility}}">
+            <views:QuotaWarmupView DataContext="{Binding Warmup}"/>
         </Grid>
 
         <!-- 忙碌遮罩 -->

@@ -268,8 +268,10 @@ public sealed class AiToolSyncTests : IDisposable
         Assert.Equal("acct-A", timelineSwitcher.ResolveAccountAt(t0.AddMinutes(15), "ws-A")?.AiToolAccountId);
         Assert.Equal("acct-B", timelineSwitcher.ResolveAccountAt(t1.AddMinutes(15), "ws-B")?.AiToolAccountId);
         Assert.Equal("acct-A", timelineSwitcher.ResolveAccountAt(t2.AddMinutes(15), "ws-A")?.AiToolAccountId);
-        // 即使事件发生在 B 期间，若 session 携带明确 ws-A，也能兜底归属到 ws-A
-        Assert.Equal("acct-A", timelineSwitcher.ResolveAccountAt(t1.AddMinutes(15), "ws-A")?.AiToolAccountId);
+        // 切到 B 后继续在 A 创建的旧会话里对话：session_meta.creator_account_id 仍为 ws-A，必须按时间线归属到 B 而非错算回 A
+        Assert.Equal("acct-B", timelineSwitcher.ResolveAccountAt(t1.AddMinutes(15), "ws-A")?.AiToolAccountId);
+        // 切到 B 前 2 秒内 A 发出的最后一条请求（例如 429）不得被 B 误抢
+        Assert.Equal("acct-A", timelineSwitcher.ResolveAccountAt(t1.AddSeconds(-2))?.AiToolAccountId);
     }
 
     [Fact]
@@ -605,6 +607,134 @@ public sealed class AiToolSyncTests : IDisposable
         Assert.Equal($"turn-err:{segmentId}:{segmentFallbackTurnId}", errEvent2.EventKey);
         Assert.Equal("gpt-6.3-astra", errEvent2.Model);
         Assert.Equal("fail", errEvent2.Status);
+    }
+
+    [Fact]
+    public void CodexUsageCollector_ContinuedThreadAfterAccountSwitch_AttributesToActiveAccountNotThreadCreator()
+    {
+        var switcher = new CodexLocalSwitchService(_tempDir, _codexHome);
+        // 全部使用相对 UtcNow 的整秒时间戳，确保在任意宿主机/CI 日期下均通过 EnumerateRecentRolloutFiles 窗口
+        var anchor = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var tPlus = anchor.AddHours(-10);
+        var tCreated = tPlus.AddHours(5);
+        var tPlusReq = tCreated.AddMinutes(45);
+        var tTeam2 = tCreated.AddHours(1);
+        var tTeam2Req = anchor.AddMinutes(-5);
+        var tFailStart = tTeam2Req.AddSeconds(-8);
+        var tFailEnd = tTeam2Req.AddSeconds(2);
+        var tIntStart = tTeam2Req.AddSeconds(1);
+        var tTeam1 = tFailEnd.AddSeconds(2);        // 仅在 Team2 429 失败 2 秒后切到同 Team 的 Team1
+        var tIntEnd = tTeam1.AddSeconds(1);          // 切号重启打断了 Team2 发起的 turn
+        var tTeam1Req = tTeam1.AddSeconds(90);
+
+        static string Iso(DateTimeOffset dt) => dt.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+
+        // 1. 初始切到 PlusAccount，采集旧会话第一段（建立采集水位线在 tPlus - 1m）
+        switcher.RecordTimelineEntry(new CodexTimelineEntry
+        {
+            SwitchedAtUtc = tPlus,
+            AiToolAccountId = "acct-plus",
+            LinkedSiteId = "site-plus",
+            DisplayName = "PlusAccount",
+            WorkspaceAccountId = "ws-plus-1111",
+        });
+
+        const string threadId = "01900000-0000-7000-8000-000000000001";
+        string sessDir = Path.Combine(_codexHome, "sessions", "2027", "01", "01");
+        Directory.CreateDirectory(sessDir);
+        string rolloutPath = Path.Combine(sessDir, $"rollout-2027-01-01T15-08-16-{threadId}.jsonl");
+
+        // 会话由 PlusAccount 创建（session_meta 仅首行记录 creator_account_id = ws-plus-1111，后续切号永不更新）
+        var rolloutLines = new List<string>
+        {
+            $$$"""{"timestamp":"{{{Iso(tCreated)}}}","ordinal":0,"type":"session_meta","payload":{"session_id":"{{{threadId}}}","model_provider":"openai","creator_account_id":"ws-plus-1111"}}""",
+            $$$"""{"timestamp":"{{{Iso(tCreated.AddSeconds(1))}}}","ordinal":1,"type":"turn_context","payload":{"turn_id":"turn-plus","model":"gpt-6.3-astra","effort":"high"}}""",
+            $$$$"""{"timestamp":"{{{{Iso(tPlusReq)}}}}","ordinal":2,"type":"token_usage_record","payload":{"thread_id":"{{{{threadId}}}}","turn_id":"turn-plus","response_id":"resp_during_plus","model":"gpt-6.3-astra","usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":50,"total_tokens":1050}}}""",
+        };
+        File.WriteAllLines(rolloutPath, rolloutLines);
+
+        // state_5.sqlite 的 creator_account_id 同样始终停留在创建者 ws-plus-1111
+        string stateDb = Path.Combine(_codexHome, "state_5.sqlite");
+        using (var conn = new SqliteConnection($"Data Source={stateDb}"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"""
+                CREATE TABLE threads (id TEXT PRIMARY KEY, model_provider TEXT, model TEXT, reasoning_effort TEXT, creator_account_id TEXT, rollout_path TEXT);
+                INSERT INTO threads VALUES ('{threadId}', 'openai', 'gpt-6.3-astra', 'high', 'ws-plus-1111', '{rolloutPath.Replace("'", "''")}');
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        var collector = new CodexUsageCollector(_tempDir, switcher, _codexHome);
+        var r1 = collector.CollectNewEvents();
+        Assert.Equal(1, r1.NewlyQueued);
+
+        // 2. 切到 TeamAccount002，再切到共享同一 ws-team-shared 的 TeamAccount001
+        switcher.RecordTimelineEntry(new CodexTimelineEntry
+        {
+            SwitchedAtUtc = tTeam2,
+            AiToolAccountId = "acct-team2",
+            LinkedSiteId = "site-team2",
+            DisplayName = "TeamAccount002",
+            WorkspaceAccountId = "ws-team-shared",
+        });
+        switcher.RecordTimelineEntry(new CodexTimelineEntry
+        {
+            SwitchedAtUtc = tTeam1,
+            AiToolAccountId = "acct-team1",
+            LinkedSiteId = "site-team1",
+            DisplayName = "TeamAccount001",
+            WorkspaceAccountId = "ws-team-shared",
+        });
+
+        // 在同一旧会话继续追加 TeamAccount002 与 TeamAccount001 期间的请求
+        rolloutLines.Add($$$"""{"timestamp":"{{{Iso(tTeam2Req.AddSeconds(-7))}}}","ordinal":10,"type":"turn_context","payload":{"turn_id":"turn-team2","model":"gpt-6.3-astra","effort":"high"}}""");
+        rolloutLines.Add($$$$"""{"timestamp":"{{{{Iso(tTeam2Req)}}}}","ordinal":11,"type":"token_usage_record","payload":{"thread_id":"{{{{threadId}}}}","turn_id":"turn-team2","response_id":"resp_during_team2","model":"gpt-6.3-astra","usage":{"input_tokens":138885,"cached_input_tokens":138624,"output_tokens":240,"total_tokens":139125}}}""");
+        rolloutLines.Add($$$"""{"timestamp":"{{{Iso(tTeam1Req.AddSeconds(-12))}}}","ordinal":20,"type":"turn_context","payload":{"turn_id":"turn-team1","model":"gpt-6.3-astra","effort":"high"}}""");
+        rolloutLines.Add($$$$"""{"timestamp":"{{{{Iso(tTeam1Req)}}}}","ordinal":21,"type":"token_usage_record","payload":{"thread_id":"{{{{threadId}}}}","turn_id":"turn-team1","response_id":"resp_during_team1","model":"gpt-6.3-astra","usage":{"input_tokens":5000,"cached_input_tokens":4000,"output_tokens":120,"total_tokens":5120}}}""");
+        File.WriteAllLines(rolloutPath, rolloutLines);
+
+        // thread_history_1.sqlite 记录：
+        // 1) TeamAccount002 在切到 TeamAccount001 前 2 秒触发 429 失败；
+        // 2) TeamAccount002 发起但在切号重启时被打断的 turn -> 应按发起时刻归属 TeamAccount002。
+        string histDb = Path.Combine(_codexHome, "thread_history_1.sqlite");
+        using (var conn = new SqliteConnection($"Data Source={histDb}"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $$$$"""
+                CREATE TABLE thread_turns (thread_id TEXT, turn_id TEXT, status TEXT, error_json TEXT, started_at INTEGER, completed_at INTEGER, duration_ms INTEGER);
+                INSERT INTO thread_turns VALUES ('{{{{threadId}}}}', 'turn-team2-429', 'failed', '{"message":"usage limit reached","codexErrorInfo":{"usageLimitExceeded":{"httpStatusCode":429}}}', {{{{tFailStart.ToUnixTimeSeconds()}}}}, {{{{tFailEnd.ToUnixTimeSeconds()}}}}, 9900);
+                INSERT INTO thread_turns VALUES ('{{{{threadId}}}}', 'turn-team2-interrupted', 'interrupted', '', {{{{tIntStart.ToUnixTimeSeconds()}}}}, {{{{tIntEnd.ToUnixTimeSeconds()}}}}, 4000);
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        var r2 = collector.CollectNewEvents();
+        Assert.Equal(4, r2.NewlyQueued);
+        Assert.Equal(5, r2.TotalPending);
+
+        var batch = collector.PeekPendingBatch(20);
+        var plusEv = Assert.Single(batch, e => e.EventKey == "resp:resp_during_plus");
+        Assert.Equal("acct-plus", plusEv.AccountId);
+        Assert.Equal("site-plus", plusEv.LinkedSiteId);
+
+        var team2Ev = Assert.Single(batch, e => e.EventKey == "resp:resp_during_team2");
+        Assert.Equal("acct-team2", team2Ev.AccountId);
+        Assert.Equal("site-team2", team2Ev.LinkedSiteId);
+
+        var team2Fail = Assert.Single(batch, e => e.EventKey == $"turn-err:{threadId}:turn-team2-429");
+        Assert.Equal("acct-team2", team2Fail.AccountId);
+        Assert.Equal("site-team2", team2Fail.LinkedSiteId);
+
+        var team2Int = Assert.Single(batch, e => e.EventKey == $"turn-err:{threadId}:turn-team2-interrupted");
+        Assert.Equal("acct-team2", team2Int.AccountId);
+        Assert.Equal("site-team2", team2Int.LinkedSiteId);
+
+        var team1Ev = Assert.Single(batch, e => e.EventKey == "resp:resp_during_team1");
+        Assert.Equal("acct-team1", team1Ev.AccountId);
+        Assert.Equal("site-team1", team1Ev.LinkedSiteId);
     }
 
     [Fact]
