@@ -397,6 +397,7 @@ public partial class MainWindow : Window
             }
             if (ct.IsCancellationRequested || _preparedForExit) return;
             await _vm.Dashboard.RefreshAsync();
+            await _vm.EvaluateAndRunAutoSwitchAsync(ct);
             RefreshTrayAccounts();
             _lastAutoRefreshAt = DateTimeOffset.Now;
             var intervalMin = Math.Clamp(AppServices.Config.AutoRefresh.IntervalMinutes, 1, 1440);

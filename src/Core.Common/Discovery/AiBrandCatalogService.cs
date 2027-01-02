@@ -67,6 +67,12 @@ public static class AiBrandCatalogService
             new[] { "Kiro" },
             new[] { "kiro.cmd", "kiro.exe" }),
 
+        new("deepseek-harness", "DeepSeek Harness", "#4D6BFE",
+            new[] { @"%LOCALAPPDATA%\Programs\DeepSeek Harness\DeepSeek Harness.exe", @"%PROGRAMFILES%\DeepSeek Harness\DeepSeek Harness.exe" },
+            Array.Empty<string>(),
+            new[] { "DeepSeek Harness" },
+            new[] { "dsh.exe", "dsh.cmd" }),
+
         new("gemini-cli", "Gemini CLI", "#4285F4",
             Array.Empty<string>(),
             Array.Empty<string>(),
@@ -74,9 +80,9 @@ public static class AiBrandCatalogService
             new[] { "gemini.exe", "gemini.cmd" }),
 
         new("opencode", "OpenCode", "#F59E0B",
+            new[] { @"%LOCALAPPDATA%\Programs\@opencode-aidesktop\OpenCode.exe" },
             Array.Empty<string>(),
-            Array.Empty<string>(),
-            new[] { "opencode" },
+            new[] { "opencode", "OpenCode" },
             new[] { "opencode.exe", "opencode.cmd" }),
 
         new("aider", "Aider", "#FB7185",

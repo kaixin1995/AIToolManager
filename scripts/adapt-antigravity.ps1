@@ -38,8 +38,23 @@ $BundleCs = Join-Path $InjectionDir "InjectionBundle.cs"
 $LocalDir = Join-Path $RepoRoot ".local"
 
 if ([string]::IsNullOrWhiteSpace($OverrideDir)) {
-    $appData = [Environment]::GetFolderPath('ApplicationData')
-    $OverrideDir = Join-Path $appData "AIToolManager\enhancement\scripts-override"
+    $running = Get-Process -Name "AIToolManager" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($running -and $running.Path) {
+        $runData = Join-Path (Split-Path $running.Path -Parent) "data"
+        if (Test-Path $runData) {
+            $OverrideDir = Join-Path $runData "enhancement\scripts-override"
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($OverrideDir)) {
+        $releaseData = Join-Path $RepoRoot "src\AIToolManager\bin\Release\net8.0-windows\data"
+        if (Test-Path $releaseData) {
+            $OverrideDir = Join-Path $releaseData "enhancement\scripts-override"
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($OverrideDir)) {
+        $appData = [Environment]::GetFolderPath('ApplicationData')
+        $OverrideDir = Join-Path $appData "AIToolManager\enhancement\scripts-override"
+    }
 }
 
 $AllScripts = @(

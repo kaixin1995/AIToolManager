@@ -17,6 +17,17 @@ public sealed class SyncQuotaWindowDto
     [JsonPropertyName("limitWindowSeconds")] public double? LimitWindowSeconds { get; set; }
 }
 
+public sealed class SyncActiveLeaseDto
+{
+    [JsonPropertyName("clientId")] public string? ClientId { get; set; }
+    [JsonPropertyName("clientName")] public string? ClientName { get; set; }
+    [JsonPropertyName("deviceId")] public string? DeviceId { get; set; }
+    [JsonPropertyName("deviceName")] public string? DeviceName { get; set; }
+    [JsonPropertyName("remoteIp")] public string? RemoteIp { get; set; }
+    [JsonPropertyName("leasedAt")] public string? LeasedAt { get; set; }
+    [JsonPropertyName("lastSeenAt")] public string? LastSeenAt { get; set; }
+}
+
 public sealed class SyncCodexAccountDto
 {
     [JsonPropertyName("id")] public string Id { get; set; } = "";
@@ -35,6 +46,7 @@ public sealed class SyncCodexAccountDto
     [JsonPropertyName("lastQuotaCheckedAt")] public string? LastQuotaCheckedAt { get; set; }
     [JsonPropertyName("tokenExpiresAt")] public string? TokenExpiresAt { get; set; }
     [JsonPropertyName("createdAt")] public string CreatedAt { get; set; } = "";
+    [JsonPropertyName("activeLease")] public SyncActiveLeaseDto? ActiveLease { get; set; }
 }
 
 public sealed class SyncCodexLeaseDto
@@ -51,6 +63,8 @@ public sealed class SyncCodexLeaseDto
     [JsonPropertyName("tokenExpiresAt")] public string? TokenExpiresAt { get; set; }
     [JsonPropertyName("lastRefreshAt")] public string? LastRefreshAt { get; set; }
     [JsonPropertyName("refreshed")] public bool Refreshed { get; set; }
+    [JsonPropertyName("activeLease")] public SyncActiveLeaseDto? ActiveLease { get; set; }
+    [JsonPropertyName("takenOverFrom")] public SyncActiveLeaseDto? TakenOverFrom { get; set; }
 }
 
 public sealed class SyncPingResult
@@ -153,6 +167,7 @@ public sealed class SyncGoogleAccountDto
     [JsonPropertyName("lastQuotaCheckedAt")] public string? LastQuotaCheckedAt { get; set; }
     [JsonPropertyName("tokenExpiresAt")] public string? TokenExpiresAt { get; set; }
     [JsonPropertyName("createdAt")] public string CreatedAt { get; set; } = "";
+    [JsonPropertyName("activeLease")] public SyncActiveLeaseDto? ActiveLease { get; set; }
 }
 
 public sealed class SyncGoogleLeaseDto
@@ -173,6 +188,8 @@ public sealed class SyncGoogleLeaseDto
     [JsonPropertyName("deviceProfile")] public SyncDeviceProfileDto? DeviceProfile { get; set; }
     [JsonPropertyName("proxyEnabled")] public bool ProxyEnabled { get; set; }
     [JsonPropertyName("proxyDisabledByLease")] public bool ProxyDisabledByLease { get; set; }
+    [JsonPropertyName("activeLease")] public SyncActiveLeaseDto? ActiveLease { get; set; }
+    [JsonPropertyName("takenOverFrom")] public SyncActiveLeaseDto? TakenOverFrom { get; set; }
 }
 
 public sealed class SyncGoogleQuotaRefreshDto
@@ -194,12 +211,14 @@ public sealed class AiToolSyncException : Exception
 {
     public int StatusCode { get; }
     public string? ErrorCode { get; }
+    public SyncActiveLeaseDto? ConflictHolder { get; }
 
-    public AiToolSyncException(string message, int statusCode = 0, string? errorCode = null)
+    public AiToolSyncException(string message, int statusCode = 0, string? errorCode = null, SyncActiveLeaseDto? conflictHolder = null)
         : base(message)
     {
         StatusCode = statusCode;
         ErrorCode = errorCode;
+        ConflictHolder = conflictHolder;
     }
 }
 
@@ -300,11 +319,71 @@ public sealed class AiToolSyncClient
         return resp.Accounts ?? new List<SyncCodexAccountDto>();
     }
 
-    public Task<SyncCodexLeaseDto> LeaseCodexCredentialAsync(string baseUrl, string plainToken, string? clientId, string accountId, bool forceRefresh = false, CancellationToken ct = default)
+    public static bool IsLeaseHeldByOtherDevice(SyncActiveLeaseDto? lease, string? localDeviceId, string? localClientId)
+    {
+        if (lease is null) return false;
+        bool hasAnyIdentity = !string.IsNullOrWhiteSpace(lease.DeviceId)
+                              || !string.IsNullOrWhiteSpace(lease.ClientId)
+                              || !string.IsNullOrWhiteSpace(lease.DeviceName)
+                              || !string.IsNullOrWhiteSpace(lease.ClientName);
+        if (!hasAnyIdentity) return false;
+
+        if (!string.IsNullOrWhiteSpace(lease.DeviceId) && !string.IsNullOrWhiteSpace(localDeviceId))
+            return !string.Equals(lease.DeviceId.Trim(), localDeviceId.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(lease.ClientId) && !string.IsNullOrWhiteSpace(localClientId))
+            return !string.Equals(lease.ClientId.Trim(), localClientId.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(lease.DeviceName))
+            return !string.Equals(lease.DeviceName.Trim(), Environment.MachineName, StringComparison.OrdinalIgnoreCase);
+
+        return true;
+    }
+
+    public static bool IsLeaseHeldByCurrentDevice(SyncActiveLeaseDto? lease, string? localDeviceId, string? localClientId)
+    {
+        if (lease is null) return false;
+        bool hasAnyIdentity = !string.IsNullOrWhiteSpace(lease.DeviceId)
+                              || !string.IsNullOrWhiteSpace(lease.ClientId)
+                              || !string.IsNullOrWhiteSpace(lease.DeviceName)
+                              || !string.IsNullOrWhiteSpace(lease.ClientName);
+        return hasAnyIdentity && !IsLeaseHeldByOtherDevice(lease, localDeviceId, localClientId);
+    }
+
+    public static string FormatLeaseHolderShort(SyncActiveLeaseDto? lease)
+    {
+        string raw = !string.IsNullOrWhiteSpace(lease?.DeviceName) ? lease!.DeviceName!.Trim()
+            : !string.IsNullOrWhiteSpace(lease?.ClientName) ? lease!.ClientName!.Trim()
+            : !string.IsNullOrWhiteSpace(lease?.RemoteIp) ? lease!.RemoteIp!.Trim()
+            : "其他设备";
+        return raw.Length > 12 ? raw[..12] + "…" : raw;
+    }
+
+    public static string FormatLeaseHolderDetails(SyncActiveLeaseDto? lease)
+    {
+        if (lease is null) return "其他设备（无详细租约信息）";
+        var lines = new List<string>();
+        if (!string.IsNullOrWhiteSpace(lease.DeviceName)) lines.Add($"设备名：{lease.DeviceName}");
+        if (!string.IsNullOrWhiteSpace(lease.ClientName)) lines.Add($"同步客户端：{lease.ClientName}");
+        if (!string.IsNullOrWhiteSpace(lease.RemoteIp)) lines.Add($"来源 IP：{lease.RemoteIp}");
+        if (!string.IsNullOrWhiteSpace(lease.LeasedAt))
+        {
+            string formattedTime = DateTimeOffset.TryParse(lease.LeasedAt, out var dt)
+                ? dt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
+                : lease.LeasedAt;
+            lines.Add($"切号时间：{formattedTime}");
+        }
+        return lines.Count > 0 ? string.Join("\n", lines) : "其他设备";
+    }
+
+    public Task<SyncCodexLeaseDto> LeaseCodexCredentialAsync(
+        string baseUrl, string plainToken, string? clientId, string accountId,
+        bool forceRefresh = false, string? deviceId = null, string? deviceName = null,
+        bool forceTakeover = false, CancellationToken ct = default)
         => SendAsync<SyncCodexLeaseDto>(
             baseUrl, plainToken, clientId, HttpMethod.Post,
             $"/sync/v1/codex/accounts/{Uri.EscapeDataString(accountId)}/lease",
-            new { forceRefresh }, ct);
+            new { forceRefresh, deviceId, deviceName, forceTakeover }, ct);
 
     public Task<SyncCodexQuotaRefreshDto> RefreshCodexQuotaAsync(string baseUrl, string plainToken, string? clientId, string accountId, CancellationToken ct = default)
         => SendAsync<SyncCodexQuotaRefreshDto>(
@@ -347,11 +426,13 @@ public sealed class AiToolSyncClient
 
     public Task<SyncGoogleLeaseDto> LeaseGoogleCredentialAsync(
         string baseUrl, string plainToken, string? clientId, string accountId,
-        bool forceRefresh = false, bool exclusiveDesktop = true, CancellationToken ct = default)
+        bool forceRefresh = false, bool exclusiveDesktop = true,
+        string? deviceId = null, string? deviceName = null, bool forceTakeover = false,
+        string? leasePurpose = null, CancellationToken ct = default)
         => SendAsync<SyncGoogleLeaseDto>(
             baseUrl, plainToken, clientId, HttpMethod.Post,
             $"/sync/v1/google/accounts/{Uri.EscapeDataString(accountId)}/lease",
-            new { forceRefresh, exclusiveDesktop }, ct);
+            new { forceRefresh, exclusiveDesktop, deviceId, deviceName, forceTakeover, leasePurpose }, ct);
 
     public Task<SyncGoogleQuotaRefreshDto> RefreshGoogleQuotaAsync(string baseUrl, string plainToken, string? clientId, string accountId, CancellationToken ct = default)
         => SendAsync<SyncGoogleQuotaRefreshDto>(
@@ -438,13 +519,33 @@ public sealed class AiToolSyncClient
             string msg = !string.IsNullOrWhiteSpace(env?.Message)
                 ? env.Message!
                 : $"AI-Tool 返回 HTTP {(int)resp.StatusCode}";
-            throw new AiToolSyncException(msg, (int)resp.StatusCode, env?.ErrorCode);
+            SyncActiveLeaseDto? conflictHolder = null;
+            if (string.Equals(env?.ErrorCode, "lease_conflict", StringComparison.OrdinalIgnoreCase))
+                conflictHolder = TryExtractConflictHolder(raw);
+            throw new AiToolSyncException(msg, (int)resp.StatusCode, env?.ErrorCode, conflictHolder);
         }
 
         if (env.Data is null)
             throw new AiToolSyncException("AI-Tool 返回空数据", (int)resp.StatusCode);
 
         return env.Data;
+    }
+
+    private static SyncActiveLeaseDto? TryExtractConflictHolder(string rawJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            if (!doc.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object)
+                return null;
+            if (data.TryGetProperty("activeLease", out var holder) && holder.ValueKind == JsonValueKind.Object)
+                return JsonSerializer.Deserialize<SyncActiveLeaseDto>(holder.GetRawText(), JsonOptions);
+            return JsonSerializer.Deserialize<SyncActiveLeaseDto>(data.GetRawText(), JsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private sealed class ApiEnvelope<T>

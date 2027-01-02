@@ -62,7 +62,9 @@ public sealed class GoogleAiToolSwitchService
         AccountStore accountStore,
         SwitchService switchService,
         AppConfig config,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyList<SyncQuotaWindowDto>? liveWindows = null,
+        string? lastQuotaCheckedAt = null)
     {
         if (lease is null || string.IsNullOrWhiteSpace(lease.AccessToken))
             return new GoogleAiToolSwitchResult(false, "AI-Tool 租约缺少有效的 access_token", false, null, null);
@@ -121,6 +123,13 @@ public sealed class GoogleAiToolSwitchService
                 built.DeviceProfile = boundProfile;
             else if (built.DeviceProfile is null)
                 built.DeviceProfile = DeviceFingerprintService.Generate();
+
+            if (liveWindows is { Count: > 0 })
+            {
+                var liveGroups = SyncGoogleAccountProjector.BuildQuotaGroups(liveWindows, lastQuotaCheckedAt);
+                if (liveGroups.Count > 0)
+                    built.QuotaGroups = liveGroups;
+            }
 
             // 先落盘保证 SwitchService / 侧栏当前账号与指纹一致
             accountStore.Save(built);

@@ -1,6 +1,8 @@
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using Core.Common.Config;
+using Core.Common.Discovery;
 using Core.Common.Tools;
 using Xunit;
 
@@ -21,6 +23,69 @@ public class AiToolUpdateServiceTests
         Assert.False(AiToolVersionParser.IsUpdateAvailable("1.6.7", "1.6.7"));
         Assert.False(AiToolVersionParser.IsUpdateAvailable("1.6.8", "1.6.7"));
         Assert.True(AiToolVersionParser.IsUpdateAvailable("1.0.0-beta.1", "1.0.0"));
+
+        // SemVer 2.0 预发布数值比较：rc.2 < rc.10 < 正式版
+        Assert.True(AiToolVersionParser.IsUpdateAvailable("0.4.0-rc.1", "0.4.0-rc.2"));
+        Assert.True(AiToolVersionParser.IsUpdateAvailable("0.4.0-rc.2", "0.4.0-rc.10"));
+        Assert.False(AiToolVersionParser.IsUpdateAvailable("0.4.0-rc.10", "0.4.0-rc.2"));
+        Assert.True(AiToolVersionParser.IsUpdateAvailable("0.4.0-rc.10", "0.4.0"));
+        Assert.True(AiToolVersionParser.IsUpdateAvailable("0.2.2-rc.5", "0.2.2-rc.12"));
+        Assert.True(AiToolVersionParser.IsUpdateAvailable("0.2.2-rc.12", "0.2.2"));
+    }
+
+    [Fact]
+    public void VersionParser_ParsesElectronUpdaterYaml()
+    {
+        const string yaml = """
+            version: 0.4.0-rc.2
+            files:
+              - url: DeepSeek-Harness-Setup-0.4.0-rc.2.exe
+                sha512: abc
+            path: 'DeepSeek-Harness-Setup-0.4.0-rc.2.exe'
+            releaseDate: '2027-01-02T08:00:00.000Z'
+            """;
+        var (ver, path, date) = AiToolVersionParser.ParseElectronUpdaterYaml(yaml);
+        Assert.Equal("0.4.0-rc.2", ver);
+        Assert.Equal("DeepSeek-Harness-Setup-0.4.0-rc.2.exe", path);
+        Assert.Equal("2027-01-02T08:00:00.000Z", date);
+
+        const string yamlNoPath = """
+            version: '0.5.0'
+            files:
+              - url: dsh-setup-0.5.0.exe
+            """;
+        var (ver2, path2, date2) = AiToolVersionParser.ParseElectronUpdaterYaml(yamlNoPath);
+        Assert.Equal("0.5.0", ver2);
+        Assert.Equal("dsh-setup-0.5.0.exe", path2);
+        Assert.Null(date2);
+    }
+
+    [Fact]
+    public void Catalog_ContainsDeepSeekHarnessAndRemovesConflictingCodexWingetId()
+    {
+        var codexCli = Assert.Single(AiToolCatalog.All, d => d.Id == "codex-cli");
+        Assert.Equal(AiToolInstallMethod.CodexCliInstaller, codexCli.InstallMethod);
+        Assert.Null(codexCli.WingetId);
+        Assert.True(codexCli.SupportsSilentCliUpgrade);
+
+        var dsDesktop = Assert.Single(AiToolCatalog.All, d => d.Id == "deepseek-harness-desktop");
+        Assert.Equal(AiToolCategory.CompanionDesktop, dsDesktop.Category);
+        Assert.Equal(AiToolInstallMethod.DeepSeekHarnessDesktopDownloader, dsDesktop.InstallMethod);
+
+        var dsCli = Assert.Single(AiToolCatalog.All, d => d.Id == "deepseek-harness-cli");
+        Assert.Equal(AiToolCategory.CompanionCli, dsCli.Category);
+        Assert.Equal("@deepseek-ai/dsh", dsCli.NpmPackageName);
+        Assert.Equal("dsh", dsCli.CliCommandName);
+        Assert.True(dsCli.SupportsSilentCliUpgrade);
+
+        var claude = Assert.Single(AiToolCatalog.All, d => d.Id == "claude-code");
+        Assert.Equal(AiToolInstallMethod.ClaudeCodeInstaller, claude.InstallMethod);
+        Assert.True(claude.SupportsSilentCliUpgrade);
+
+        var opencode = Assert.Single(AiToolCatalog.All, d => d.Id == "opencode-cli");
+        Assert.Equal(AiToolInstallMethod.OpenCodeCliInstaller, opencode.InstallMethod);
+        Assert.Equal("anomalyco.opencode", opencode.WingetId);
+        Assert.True(opencode.SupportsSilentCliUpgrade);
     }
 
     [Fact]
@@ -196,6 +261,224 @@ public class AiToolUpdateServiceTests
         Assert.Equal("9.9.9", localOnly[0].LatestVersion);
         Assert.True(localOnly[0].UpdateAvailable);
         Assert.True(localOnly[0].CheckedAtUtc > DateTimeOffset.MinValue);
+    }
+
+    [Fact]
+    public async Task CodexCli_InstallsStandaloneNativeZipFromGitHub_WhenNpmMissing_NeverCallsWinget()
+    {
+        var cfg = new AppConfig();
+        string tempBinRoot = Path.Combine(Path.GetTempPath(), $"aitool-codex-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempBinRoot);
+        try
+        {
+            byte[] zipBytes;
+            using (var ms = new MemoryStream())
+            {
+                using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    var entry = archive.CreateEntry("codex-x86_64-pc-windows-msvc.exe");
+                    using var es = entry.Open();
+                    es.Write(Encoding.ASCII.GetBytes("STUB_CODEX_EXE"));
+                }
+                zipBytes = ms.ToArray();
+            }
+
+            var recordedCmds = new List<ToolCommandRequest>();
+            var addedPathDirs = new List<string>();
+            var handler = new StubHttpHandler(req =>
+            {
+                string url = req.RequestUri!.ToString();
+                if (url.Contains("api.github.com/repos/openai/codex/releases/latest"))
+                {
+                    return JsonResp("""
+                        {
+                          "tag_name": "rust-v0.180.0",
+                          "assets": [
+                            {
+                              "name": "codex-x86_64-pc-windows-msvc.exe.zip",
+                              "browser_download_url": "https://example.test/codex-x86_64-pc-windows-msvc.exe.zip"
+                            }
+                          ]
+                        }
+                        """);
+                }
+                if (url == "https://example.test/codex-x86_64-pc-windows-msvc.exe.zip")
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(zipBytes) };
+                }
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            });
+
+            var catalog = new[] { AiToolCatalog.All.First(d => d.Id == "codex-cli") };
+            using var svc = new AiToolUpdateService(
+                () => cfg,
+                () => { },
+                () => new HttpClient(handler),
+                () => "http://127.0.0.1:27890",
+                () => "1.0.0.21",
+                new StubRunner(req => { recordedCmds.Add(req); return new ToolCommandOutput(0, "codex-cli 0.180.0", "", false); }),
+                catalog: catalog,
+                commandResolver: _ => null,
+                nativeBinInstallRoot: tempBinRoot,
+                addToUserPathHandler: d => addedPathDirs.Add(d));
+
+            var res = await svc.InstallOrUpgradeAsync("codex-cli");
+            Assert.True(res.Success, res.Summary + "\n" + res.OutputLog);
+
+            string installedExe = Path.Combine(tempBinRoot, "codex", "codex.exe");
+            Assert.True(File.Exists(installedExe));
+            Assert.Equal("STUB_CODEX_EXE", File.ReadAllText(installedExe));
+            Assert.Contains(Path.Combine(tempBinRoot, "codex"), addedPathDirs);
+            Assert.DoesNotContain(recordedCmds, r => r.FileName.Contains("winget", StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            try { Directory.Delete(tempBinRoot, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task ClaudeCode_UsesNativePs1Installer_WhenNpmMissing()
+    {
+        var cfg = new AppConfig();
+        var recordedCmds = new List<ToolCommandRequest>();
+        var handler = new StubHttpHandler(req =>
+        {
+            if (req.RequestUri!.ToString().Contains("claude.ai/install.ps1"))
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("Write-Host 'claude stub'", Encoding.UTF8, "text/plain") };
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        var catalog = new[] { AiToolCatalog.All.First(d => d.Id == "claude-code") };
+        using var svc = new AiToolUpdateService(
+            () => cfg,
+            () => { },
+            () => new HttpClient(handler),
+            () => "http://127.0.0.1:27890",
+            () => "1.0.0.21",
+            new StubRunner(req => { recordedCmds.Add(req); return new ToolCommandOutput(0, "ok", "", false); }),
+            catalog: catalog,
+            commandResolver: _ => null);
+
+        var res = await svc.InstallOrUpgradeAsync("claude-code");
+        Assert.True(res.Success);
+        var ps = Assert.Single(recordedCmds, r => r.FileName == "powershell.exe");
+        Assert.Contains("-File", ps.Arguments);
+        Assert.Equal("http://127.0.0.1:27890", ps.EnvironmentVariables["HTTPS_PROXY"]);
+    }
+
+    [Fact]
+    public async Task DeepSeekHarnessDesktop_ChecksElectronUpdaterFeedAndDownloadsInstaller()
+    {
+        var cfg = new AppConfig();
+        string? launchedPath = null;
+        var handler = new StubHttpHandler(req =>
+        {
+            string url = req.RequestUri!.ToString();
+            if (url == "https://download.deepseek.com/dsh-desk/feeds/win-x64/stable.yml")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""
+                        version: 0.4.0-rc.2
+                        path: DeepSeek-Harness-Setup-0.4.0-rc.2.exe
+                        releaseDate: '2027-01-02T08:00:00.000Z'
+                        """, Encoding.UTF8, "text/yaml"),
+                };
+            }
+            if (url == "https://download.deepseek.com/dsh-desk/feeds/win-x64/DeepSeek-Harness-Setup-0.4.0-rc.2.exe")
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Encoding.ASCII.GetBytes("DSH_SETUP")) };
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        var catalog = new[] { AiToolCatalog.All.First(d => d.Id == "deepseek-harness-desktop") };
+        using var svc = new AiToolUpdateService(
+            () => cfg,
+            () => { },
+            () => new HttpClient(handler),
+            () => null,
+            () => "1.0.0.21",
+            launchInstallerHandler: p => launchedPath = p,
+            catalog: catalog);
+
+        var snapshots = await svc.CheckAllAsync();
+        var ds = Assert.Single(snapshots);
+        Assert.Equal("0.4.0-rc.2", ds.LatestVersion);
+        Assert.Equal("https://download.deepseek.com/dsh-desk/feeds/win-x64/DeepSeek-Harness-Setup-0.4.0-rc.2.exe", ds.DownloadUrl);
+        Assert.Null(ds.CheckError);
+
+        var res = await svc.InstallOrUpgradeAsync("deepseek-harness-desktop");
+        Assert.True(res.Success);
+        Assert.True(res.OpenedExternalPage);
+        Assert.NotNull(launchedPath);
+        Assert.True(File.Exists(launchedPath!));
+        try { File.Delete(launchedPath!); } catch { }
+    }
+
+    [Fact]
+    public async Task DeepSeekHarnessDesktop_FallsBackToGitHubPreRelease_WhenFeedUnavailable()
+    {
+        var cfg = new AppConfig();
+        var handler = new StubHttpHandler(req =>
+        {
+            string url = req.RequestUri!.ToString();
+            if (url.Contains("api.github.com/repos/deepseek-ai/deepseek-harness/releases"))
+            {
+                return JsonResp("""
+                    [
+                      {
+                        "tag_name": "v0.4.0-rc.3",
+                        "draft": false,
+                        "prerelease": true,
+                        "html_url": "https://github.com/deepseek-ai/deepseek-harness/releases/tag/v0.4.0-rc.3",
+                        "published_at": "2027-01-02T09:00:00Z",
+                        "assets": [
+                          {
+                            "name": "DeepSeek-Harness-0.4.0-rc.3-win-x64-setup.exe",
+                            "browser_download_url": "https://github.com/deepseek-ai/deepseek-harness/releases/download/v0.4.0-rc.3/DeepSeek-Harness-0.4.0-rc.3-win-x64-setup.exe"
+                          }
+                        ]
+                      }
+                    ]
+                    """);
+            }
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        var catalog = new[] { AiToolCatalog.All.First(d => d.Id == "deepseek-harness-desktop") };
+        using var svc = new AiToolUpdateService(
+            () => cfg,
+            () => { },
+            () => new HttpClient(handler),
+            () => null,
+            () => "1.0.0.21",
+            catalog: catalog);
+
+        var snapshots = await svc.CheckAllAsync();
+        var ds = Assert.Single(snapshots);
+        Assert.Equal("0.4.0-rc.3", ds.LatestVersion);
+        Assert.Equal(
+            "https://github.com/deepseek-ai/deepseek-harness/releases/download/v0.4.0-rc.3/DeepSeek-Harness-0.4.0-rc.3-win-x64-setup.exe",
+            ds.DownloadUrl);
+        Assert.Null(ds.CheckError);
+    }
+
+    [Fact]
+    public void ClientDiscoveryService_IncludesOfficialAgyBinAndLivePathDirectories()
+    {
+        var dirs = ClientDiscoveryService.GetCliSearchDirectories(
+            home: @"C:\Users\demo",
+            localAppData: @"C:\Users\demo\AppData\Local",
+            appData: @"C:\Users\demo\AppData\Roaming",
+            programFiles: @"C:\Program Files");
+
+        Assert.Contains(@"C:\Users\demo\AppData\Local\agy\bin", dirs);
+        Assert.Contains(@"C:\Users\demo\AppData\Local\agy", dirs);
+
+        var livePath = ClientDiscoveryService.EnumerateLivePathDirectories();
+        Assert.NotEmpty(livePath);
+        Assert.DoesNotContain(livePath, d => d.Contains('"'));
+        Assert.Equal(livePath.Count, livePath.Distinct(StringComparer.OrdinalIgnoreCase).Count());
     }
 
     private static HttpResponseMessage JsonResp(string json) =>

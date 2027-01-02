@@ -508,35 +508,7 @@ public static partial class ClientDiscoveryService
         var appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
 
-        var cliDirs = new List<string>();
-        if (!string.IsNullOrEmpty(home))
-        {
-            cliDirs.Add(Path.Combine(home, ".local", "bin"));
-            cliDirs.Add(Path.Combine(home, ".gemini", "bin"));
-            cliDirs.Add(Path.Combine(home, ".gemini", "antigravity-cli"));
-            cliDirs.Add(Path.Combine(home, ".antigravity", "bin"));
-            cliDirs.Add(Path.Combine(home, "scoop", "shims"));
-            cliDirs.Add(Path.Combine(home, ".cargo", "bin"));
-        }
-        if (!string.IsNullOrEmpty(localAppData))
-        {
-            cliDirs.Add(Path.Combine(localAppData, "Programs", "antigravity-cli"));
-            cliDirs.Add(Path.Combine(localAppData, "Programs", "Antigravity CLI"));
-            cliDirs.Add(Path.Combine(localAppData, "Programs", "Google", "Antigravity"));
-            cliDirs.Add(Path.Combine(localAppData, "Google", "Antigravity"));
-            cliDirs.Add(Path.Combine(localAppData, "antigravity-cli"));
-            cliDirs.Add(Path.Combine(localAppData, "Antigravity", "bin"));
-        }
-        if (!string.IsNullOrEmpty(pf))
-        {
-            cliDirs.Add(Path.Combine(pf, "Google", "Antigravity"));
-            cliDirs.Add(Path.Combine(pf, "Google", "Antigravity CLI"));
-            cliDirs.Add(Path.Combine(pf, "Antigravity CLI"));
-        }
-        if (!string.IsNullOrEmpty(appData))
-        {
-            cliDirs.Add(Path.Combine(appData, "npm"));
-        }
+        var cliDirs = GetCliSearchDirectories(home, localAppData, appData, pf);
 
         foreach (var dir in cliDirs)
         {
@@ -1335,14 +1307,77 @@ public static partial class ClientDiscoveryService
         }
     }
 
+    /// <summary>返回 Antigravity CLI (agy) 的常见默认安装目录（包含官方 install.ps1 默认路径 %LOCALAPPDATA%\agy\bin）。</summary>
+    public static List<string> GetCliSearchDirectories(string? home, string? localAppData, string? appData, string? programFiles)
+    {
+        var cliDirs = new List<string>();
+        if (!string.IsNullOrEmpty(localAppData))
+        {
+            // 官方 Windows install.ps1 默认安装路径
+            cliDirs.Add(Path.Combine(localAppData, "agy", "bin"));
+            cliDirs.Add(Path.Combine(localAppData, "agy"));
+            cliDirs.Add(Path.Combine(localAppData, "Programs", "antigravity-cli"));
+            cliDirs.Add(Path.Combine(localAppData, "Programs", "Antigravity CLI"));
+            cliDirs.Add(Path.Combine(localAppData, "Programs", "Google", "Antigravity"));
+            cliDirs.Add(Path.Combine(localAppData, "Google", "Antigravity"));
+            cliDirs.Add(Path.Combine(localAppData, "antigravity-cli"));
+            cliDirs.Add(Path.Combine(localAppData, "Antigravity", "bin"));
+        }
+        if (!string.IsNullOrEmpty(home))
+        {
+            cliDirs.Add(Path.Combine(home, ".local", "bin"));
+            cliDirs.Add(Path.Combine(home, ".gemini", "bin"));
+            cliDirs.Add(Path.Combine(home, ".gemini", "antigravity-cli"));
+            cliDirs.Add(Path.Combine(home, ".antigravity", "bin"));
+            cliDirs.Add(Path.Combine(home, "scoop", "shims"));
+            cliDirs.Add(Path.Combine(home, ".cargo", "bin"));
+        }
+        if (!string.IsNullOrEmpty(programFiles))
+        {
+            cliDirs.Add(Path.Combine(programFiles, "Google", "Antigravity"));
+            cliDirs.Add(Path.Combine(programFiles, "Google", "Antigravity CLI"));
+            cliDirs.Add(Path.Combine(programFiles, "Antigravity CLI"));
+        }
+        if (!string.IsNullOrEmpty(appData))
+        {
+            cliDirs.Add(Path.Combine(appData, "npm"));
+        }
+        return cliDirs;
+    }
+
+    /// <summary>
+    /// 合并当前进程 PATH 与 Windows 注册表最新用户/系统 PATH（免重启即可发现软件运行期间新安装的 CLI / Node.js）。
+    /// </summary>
+    public static IReadOnlyList<string> EnumerateLivePathDirectories()
+    {
+        var results = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddFrom(string? rawPath)
+        {
+            if (string.IsNullOrWhiteSpace(rawPath)) return;
+            foreach (var segment in rawPath.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var cleaned = Environment.ExpandEnvironmentVariables(segment.Trim().Trim('"')).Trim();
+                if (string.IsNullOrWhiteSpace(cleaned)) continue;
+                if (seen.Add(cleaned)) results.Add(cleaned);
+            }
+        }
+
+        AddFrom(Environment.GetEnvironmentVariable("PATH"));
+        if (OperatingSystem.IsWindows())
+        {
+            try { AddFrom(Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.User)); } catch { }
+            try { AddFrom(Environment.GetEnvironmentVariable("PATH", EnvironmentVariableTarget.Machine)); } catch { }
+        }
+        return results;
+    }
+
     private static void ScanPathEnv(string[] exeNames, Action<string?> onFound)
     {
-        var pathEnv = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrWhiteSpace(pathEnv)) return;
-        foreach (var rawDir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (var dir in EnumerateLivePathDirectories())
         {
-            var dir = rawDir.Trim('"');
-            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) continue;
+            if (!Directory.Exists(dir)) continue;
             foreach (var exe in exeNames)
                 onFound(Path.Combine(dir, exe));
         }

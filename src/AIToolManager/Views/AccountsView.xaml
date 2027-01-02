@@ -5,6 +5,7 @@
              xmlns:views="clr-namespace:AIToolManager.App.Views">
     <UserControl.Resources>
         <conv:BoolToVisibilityConverter x:Key="BoolToVisibility"/>
+        <conv:BoolToVisibilityConverter x:Key="InverseBoolToVisibility" Invert="True"/>
         <conv:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
         <conv:StatusToVisibilityConverter x:Key="StatusToSuccessVisibility" MatchKind="success"/>
         <conv:StatusToVisibilityConverter x:Key="StatusToWarningVisibility" MatchKind="warning"/>
@@ -635,24 +636,18 @@
                                                     <ColumnDefinition Width="6"/>
                                                     <ColumnDefinition Width="Auto"/>
                                                 </Grid.ColumnDefinitions>
-                                                <Button Grid.Column="0" Content="{Binding SwitchButtonLabel}"
+                                                <Button Grid.Column="0" Style="{DynamicResource BtnPrimaryCompact}" Padding="8,6"
+                                                        Content="{Binding SwitchButtonLabel}"
                                                         ToolTip="{Binding SwitchButtonTooltip}"
+                                                        Visibility="{Binding IsCurrentAccount, Converter={StaticResource InverseBoolToVisibility}}"
                                                         Command="{Binding DataContext.SwitchAccountCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
-                                                        CommandParameter="{Binding}">
-                                                    <Button.Style>
-                                                        <Style TargetType="Button" BasedOn="{StaticResource BtnPrimaryCompact}">
-                                                            <Setter Property="Padding" Value="8,6"/>
-                                                            <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsCurrentAccount}" Value="True">
-                                                                    <Setter Property="Background" Value="{DynamicResource Brush.SuccessSoft}"/>
-                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
-                                                                    <Setter Property="BorderBrush" Value="{DynamicResource Brush.Success}"/>
-                                                                    <Setter Property="BorderThickness" Value="1"/>
-                                                                </DataTrigger>
-                                                            </Style.Triggers>
-                                                        </Style>
-                                                    </Button.Style>
-                                                </Button>
+                                                        CommandParameter="{Binding}"/>
+                                                <Button Grid.Column="0" Style="{DynamicResource BtnSuccessSoftCompact}" Padding="8,6"
+                                                        Content="{Binding SwitchButtonLabel}"
+                                                        ToolTip="{Binding SwitchButtonTooltip}"
+                                                        Visibility="{Binding IsCurrentAccount, Converter={StaticResource BoolToVisibility}}"
+                                                        Command="{Binding DataContext.SwitchAccountCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                        CommandParameter="{Binding}"/>
                                                 <Button Grid.Column="2" Style="{DynamicResource BtnCompact}" Content="刷新" Padding="9,6"
                                                         ToolTip="单独刷新该账号的最新额度"
                                                         Command="{Binding DataContext.RefreshQuotaCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
@@ -876,9 +871,15 @@
                                                         Visibility="{Binding StatusKind, Converter={StaticResource StatusToWarningVisibility}}">
                                                     <TextBlock Style="{DynamicResource BadgeText}" FontSize="10.5" Text="{Binding Status}" Foreground="{DynamicResource Brush.Warning}"/>
                                                 </Border>
-                                                <Border Style="{DynamicResource BadgeMuted}" Padding="7,2" Margin="0,0,0,2" VerticalAlignment="Center"
+                                                <Border Style="{DynamicResource BadgeMuted}" Padding="7,2" Margin="0,0,5,2" VerticalAlignment="Center"
                                                         Visibility="{Binding StatusKind, Converter={StaticResource StatusToMutedVisibility}}">
                                                     <TextBlock Style="{DynamicResource BadgeText}" FontSize="10.5" Text="{Binding Status}" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                                </Border>
+                                                <Border Style="{DynamicResource BadgeError}" Padding="6,2" Margin="0,0,0,2" VerticalAlignment="Center"
+                                                        Visibility="{Binding IsLeasedByOtherDevice, Converter={StaticResource BoolToVisibility}}"
+                                                        ToolTip="{Binding OtherDeviceLeaseTooltip}">
+                                                    <TextBlock Style="{DynamicResource BadgeText}" FontSize="10" Text="{Binding OtherDeviceLeaseBadgeText}"
+                                                               Foreground="{DynamicResource Brush.Error}" MaxWidth="148" TextTrimming="CharacterEllipsis"/>
                                                 </Border>
                                             </WrapPanel>
                                             <TextBlock Text="{Binding Email}" Style="{DynamicResource TextMuted}" FontSize="12" Margin="0,4,0,0"
@@ -957,24 +958,18 @@
                                                 <ColumnDefinition Width="8"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <Button Grid.Column="0" Content="{Binding SwitchButtonLabel}" IsEnabled="{Binding CanSwitch}"
+                                            <Button Grid.Column="0" Style="{DynamicResource BtnPrimaryCompact}" Padding="10,7"
+                                                    Content="{Binding SwitchButtonLabel}" IsEnabled="{Binding CanSwitch}"
                                                     ToolTip="{Binding SwitchButtonTooltip}" ToolTipService.ShowOnDisabled="True"
+                                                    Visibility="{Binding IsCurrentAccount, Converter={StaticResource InverseBoolToVisibility}}"
                                                     Command="{Binding DataContext.Codex.SwitchCodexAccountCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                    CommandParameter="{Binding}">
-                                                <Button.Style>
-                                                    <Style TargetType="Button" BasedOn="{StaticResource BtnPrimaryCompact}">
-                                                        <Setter Property="Padding" Value="10,7"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding IsCurrentAccount}" Value="True">
-                                                                <Setter Property="Background" Value="{DynamicResource Brush.SuccessSoft}"/>
-                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
-                                                                <Setter Property="BorderBrush" Value="{DynamicResource Brush.Success}"/>
-                                                                <Setter Property="BorderThickness" Value="1"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Button.Style>
-                                            </Button>
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Grid.Column="0" Style="{DynamicResource BtnSuccessSoftCompact}" Padding="10,7"
+                                                    Content="{Binding SwitchButtonLabel}" IsEnabled="{Binding CanSwitch}"
+                                                    ToolTip="{Binding SwitchButtonTooltip}" ToolTipService.ShowOnDisabled="True"
+                                                    Visibility="{Binding IsCurrentAccount, Converter={StaticResource BoolToVisibility}}"
+                                                    Command="{Binding DataContext.Codex.SwitchCodexAccountCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
                                             <Button Grid.Column="2" Style="{DynamicResource BtnCompact}" Content="刷新" Padding="11,7"
                                                     ToolTip="触发 AI-Tool 远端刷新该 Codex 账号最新额度"
                                                     Command="{Binding DataContext.Codex.RefreshRemoteQuotaCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
@@ -1191,21 +1186,34 @@
                                                         ToolTip="{Binding IsolationTooltip}">
                                                     <Border.Style>
                                                         <Style TargetType="Border">
-                                                            <Setter Property="Background" Value="{DynamicResource Brush.SuccessSoft}"/>
+                                                            <Setter Property="Background" Value="{DynamicResource Brush.MutedSoft}"/>
                                                             <Style.Triggers>
-                                                                <DataTrigger Binding="{Binding IsProxyActiveInAiTool}" Value="True">
+                                                                <DataTrigger Binding="{Binding IsolationKind}" Value="success">
+                                                                    <Setter Property="Background" Value="{DynamicResource Brush.SuccessSoft}"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding IsolationKind}" Value="warning">
                                                                     <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding IsolationKind}" Value="error">
+                                                                    <Setter Property="Background" Value="{DynamicResource Brush.ErrorSoft}"/>
                                                                 </DataTrigger>
                                                             </Style.Triggers>
                                                         </Style>
                                                     </Border.Style>
-                                                    <TextBlock Text="{Binding IsolationBadgeText}" FontSize="10" FontWeight="SemiBold">
+                                                    <TextBlock Text="{Binding IsolationBadgeText}" FontSize="10" FontWeight="SemiBold"
+                                                               MaxWidth="148" TextTrimming="CharacterEllipsis">
                                                         <TextBlock.Style>
                                                             <Style TargetType="TextBlock">
-                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
                                                                 <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding IsProxyActiveInAiTool}" Value="True">
+                                                                    <DataTrigger Binding="{Binding IsolationKind}" Value="success">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsolationKind}" Value="warning">
                                                                         <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsolationKind}" Value="error">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource Brush.Error}"/>
                                                                     </DataTrigger>
                                                                 </Style.Triggers>
                                                             </Style>
@@ -1317,24 +1325,18 @@
                                                 <ColumnDefinition Width="8"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <Button Grid.Column="0" Content="{Binding SwitchButtonLabel}" IsEnabled="{Binding CanSwitch}"
+                                            <Button Grid.Column="0" Style="{DynamicResource BtnPrimaryCompact}" Padding="10,7"
+                                                    Content="{Binding SwitchButtonLabel}" IsEnabled="{Binding CanSwitch}"
                                                     ToolTip="{Binding SwitchButtonTooltip}" ToolTipService.ShowOnDisabled="True"
+                                                    Visibility="{Binding IsCurrentAccount, Converter={StaticResource InverseBoolToVisibility}}"
                                                     Command="{Binding DataContext.GoogleCloud.SwitchGoogleAccountCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                    CommandParameter="{Binding}">
-                                                <Button.Style>
-                                                    <Style TargetType="Button" BasedOn="{StaticResource BtnPrimaryCompact}">
-                                                        <Setter Property="Padding" Value="10,7"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding IsCurrentAccount}" Value="True">
-                                                                <Setter Property="Background" Value="{DynamicResource Brush.SuccessSoft}"/>
-                                                                <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
-                                                                <Setter Property="BorderBrush" Value="{DynamicResource Brush.Success}"/>
-                                                                <Setter Property="BorderThickness" Value="1"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Button.Style>
-                                            </Button>
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Grid.Column="0" Style="{DynamicResource BtnSuccessSoftCompact}" Padding="10,7"
+                                                    Content="{Binding SwitchButtonLabel}" IsEnabled="{Binding CanSwitch}"
+                                                    ToolTip="{Binding SwitchButtonTooltip}" ToolTipService.ShowOnDisabled="True"
+                                                    Visibility="{Binding IsCurrentAccount, Converter={StaticResource BoolToVisibility}}"
+                                                    Command="{Binding DataContext.GoogleCloud.SwitchGoogleAccountCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
                                             <Button Grid.Column="2" Style="{DynamicResource BtnCompact}" Content="刷新" Padding="11,7"
                                                     ToolTip="触发 AI-Tool 远端刷新该 Antigravity 账号最新额度"
                                                     Command="{Binding DataContext.GoogleCloud.RefreshRemoteQuotaCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"

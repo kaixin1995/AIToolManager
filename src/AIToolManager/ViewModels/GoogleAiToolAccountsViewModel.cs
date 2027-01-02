@@ -13,11 +13,19 @@ public sealed class GoogleAiToolAccountRowVm : ObservableObject
 {
     public SyncGoogleAccountDto Model { get; }
     public bool IsCurrentAccount { get; }
+    public bool IsLeasedByOtherDevice { get; }
+    public bool IsLeasedByCurrentDevice { get; }
 
-    public GoogleAiToolAccountRowVm(SyncGoogleAccountDto model, bool isCurrent)
+    public GoogleAiToolAccountRowVm(
+        SyncGoogleAccountDto model,
+        bool isCurrent,
+        string? localDeviceId = null,
+        string? localClientId = null)
     {
         Model = model;
         IsCurrentAccount = isCurrent;
+        IsLeasedByOtherDevice = AiToolSyncClient.IsLeaseHeldByOtherDevice(model.ActiveLease, localDeviceId, localClientId);
+        IsLeasedByCurrentDevice = AiToolSyncClient.IsLeaseHeldByCurrentDevice(model.ActiveLease, localDeviceId, localClientId);
     }
 
     public string Id => Model.Id;
@@ -53,13 +61,27 @@ public sealed class GoogleAiToolAccountRowVm : ObservableObject
         : Model.IsQuotaCooling ? "warning"
         : "success";
 
-    // 防双开风控标识：封禁/需重授权账号直接以异常徽章展示，不再误标「桌面独占」
+    // 防双开风控标识：真实区分「他机使用中 / 代理池运行中 / 本机桌面独占 / 空闲·代理已停」，杜绝全部误标「桌面独占」
     public bool ShowIsolationBadge => !Model.DisabledByUpstream && !Model.RequiresReauth;
     public bool IsProxyActiveInAiTool => Model.IsEnabled;
-    public string IsolationBadgeText => Model.IsEnabled ? "代理池运行中" : "桌面独占";
-    public string IsolationTooltip => Model.IsEnabled
-        ? "该账号当前在 AI-Tool 代理池启用中；若开启「桌面独占」，切号时将自动停用代理调度以防双 IP 撞车封号"
-        : "该账号已在 AI-Tool 代理池停用，仅由本机桌面端独占使用，杜绝双端并发风控";
+    public string IsolationKind => IsLeasedByOtherDevice ? "error"
+        : Model.IsEnabled ? "warning"
+        : (IsCurrentAccount || IsLeasedByCurrentDevice) ? "success"
+        : "muted";
+    public string IsolationBadgeText => IsolationKind switch
+    {
+        "error" => $"他机使用中 · {AiToolSyncClient.FormatLeaseHolderShort(Model.ActiveLease)}",
+        "warning" => "代理池运行中",
+        "success" => "桌面独占",
+        _ => "空闲 · 代理已停",
+    };
+    public string IsolationTooltip => IsolationKind switch
+    {
+        "error" => $"⚠ 高风险：该账号正被其他设备占用中\n{AiToolSyncClient.FormatLeaseHolderDetails(Model.ActiveLease)}\n同一 Google 账号双机/双 IP 并发使用极易触发封号！",
+        "warning" => "该账号当前在 AI-Tool 代理池启用中；若开启「桌面独占」，切号时将自动停用代理调度以防双 IP 撞车封号",
+        "success" => "该账号在 AI-Tool 代理池已停用，且由本机桌面端当前独占使用，避免双端并发风控",
+        _ => "该账号在 AI-Tool 代理池已停用，目前无桌面设备声明占用，可安全切换至本机（注：若服务端未升级多机租约锁，请自行确认另一台电脑未打开此号）",
+    };
 
     public bool HasDeviceProfile => Model.HasDeviceProfile;
     public string FingerprintBadgeText => Model.HasDeviceProfile
@@ -76,6 +98,7 @@ public sealed class GoogleAiToolAccountRowVm : ObservableObject
         : Model.DisabledByUpstream ? "该账号已被 Google 上游封禁/停用，禁止切换"
         : Model.RequiresReauth ? "该账号需要在 AI-Tool 重新授权"
         : Model.IsQuotaCooling ? "该账号当前处于额度冷却期"
+        : IsLeasedByOtherDevice ? "⚠ 高风险：该账号正被其他设备使用中！点击切换前将弹出风控确认"
         : "从 AI-Tool 安全拉取最新凭据 + 账号专属独立指纹，关闭运行中客户端后原子切换并重启";
 
     // 双配额盒：优先 Gemini 5H + Gemini 周配额；旧格式回退 Gemini 剩余 + Claude/3P
@@ -180,6 +203,12 @@ public partial class GoogleAiToolAccountsViewModel : ObservableObject, IDisposab
 
     public event Action<string>? Toast;
     public event Func<Task>? AccountSwitchedAsync;
+    public event Action? AccountsChanged;
+    internal Func<string, string, bool>? ConfirmRiskySwitch { get; set; }
+
+    private bool ConfirmRisk(string title, string message)
+        => ConfirmRiskySwitch?.Invoke(title, message)
+           ?? MessageBox.Show(message, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
 
     public GoogleAiToolAccountsViewModel()
     {
@@ -302,25 +331,93 @@ public partial class GoogleAiToolAccountsViewModel : ObservableObject, IDisposab
             return;
         }
 
+        string deviceId = sync.EnsureDeviceId();
+        string deviceName = sync.EffectiveDeviceName;
+        bool forceTakeover = false;
+
+        // 1. 切换前风控拦截：检测是否被其他电脑占用，或在关闭「桌面独占」的情况下仍处于代理池启用态
+        if (row.IsLeasedByOtherDevice)
+        {
+            string holderDetails = AiToolSyncClient.FormatLeaseHolderDetails(row.Model.ActiveLease);
+            bool ok = ConfirmRisk(
+                "⚠ 同账号多机并发风险警告",
+                $"账号「{row.DisplayName}」（{row.Email}）当前正被其他设备占用：\n\n{holderDetails}\n\n同一 Google / Antigravity 账号在多台设备并发使用（双 IP / 相同指纹冲突）极易触发风控甚至封号。\n\n请确认对方设备已完全关闭 Antigravity 或已切换至其他账号。是否仍要强制接管并切换？");
+            if (!ok)
+            {
+                Toast?.Invoke("已取消切换，避免多机并发风控");
+                return;
+            }
+            forceTakeover = true;
+        }
+        else if (row.IsProxyActiveInAiTool && !sync.ExclusiveDesktopGoogleLease)
+        {
+            bool ok = ConfirmRisk(
+                "⚠ 代理池并发风险警告",
+                $"账号「{row.DisplayName}」（{row.Email}）当前仍在 AI-Tool 代理池启用中，且本机未开启「桌面独占」。\n\n同时在代理池与桌面端使用同一账号存在双 IP 并发封号风险。\n\n建议先前往「系统设置」开启桌面独占。是否仍要继续切换？");
+            if (!ok)
+            {
+                Toast?.Invoke("已取消切换（建议先开启「桌面独占」防撞车）");
+                return;
+            }
+        }
+
         IsLoading = true;
         StatusBannerText = $"正在安全申请 {row.DisplayName} 的最新凭据与独立设备指纹…";
         try
         {
-            // 1. 切换前先在后台线程采集旧账号可能残留的本机 Antigravity 用量日志（避免 SQLite 全库扫描卡死 UI）
+            // 2. 切换前先在后台线程采集旧账号可能残留的本机 Antigravity 用量日志（避免 SQLite 全库扫描卡死 UI）
             await Task.Run(() =>
             {
                 try { AppServices.GoogleUsageCollector?.CollectNewEvents(forceRefresh: true); } catch { }
             });
 
-            // 2. 向 AI-Tool 申请租约（默认开启桌面独占，原子停用 AI-Tool 代理池防双开封号；设备指纹以 AI-Tool 服务端为唯一权威）
-            var lease = await AppServices.AiToolSyncClient.LeaseGoogleCredentialAsync(
-                sync.BaseUrl, token, sync.ClientId, row.Id,
-                forceRefresh: false,
-                exclusiveDesktop: sync.ExclusiveDesktopGoogleLease);
+            // 3. 向 AI-Tool 申请租约（携带本机稳定 DeviceId/DeviceName；遇 409 lease_conflict 弹窗二次确认）
+            SyncGoogleLeaseDto lease;
+            try
+            {
+                lease = await AppServices.AiToolSyncClient.LeaseGoogleCredentialAsync(
+                    sync.BaseUrl, token, sync.ClientId, row.Id,
+                    forceRefresh: false,
+                    exclusiveDesktop: sync.ExclusiveDesktopGoogleLease,
+                    deviceId: deviceId,
+                    deviceName: deviceName,
+                    forceTakeover: forceTakeover,
+                    leasePurpose: "desktop");
+            }
+            catch (AiToolSyncException conflictEx) when (string.Equals(conflictEx.ErrorCode, "lease_conflict", StringComparison.OrdinalIgnoreCase))
+            {
+                string holderInfo = conflictEx.ConflictHolder is not null
+                    ? AiToolSyncClient.FormatLeaseHolderDetails(conflictEx.ConflictHolder)
+                    : conflictEx.Message;
+                bool takeover = ConfirmRisk(
+                    "⚠ 同账号多机并发风险警告",
+                    $"AI-Tool 服务端检测到账号「{row.DisplayName}」（{row.Email}）正在被其他设备占用：\n\n{holderInfo}\n\n强行接管可能导致多机并发触发封号风控。请确认对方设备已退出客户端或已切走。\n\n是否强制接管该账号？");
+                if (!takeover)
+                {
+                    Toast?.Invoke("已取消接管，避免多机同时使用同一账号");
+                    try
+                    {
+                        var latest = await AppServices.AiToolSyncClient.ListGoogleAccountsAsync(sync.BaseUrl, token, sync.ClientId);
+                        RebuildRows(latest);
+                    }
+                    catch { }
+                    return;
+                }
+                lease = await AppServices.AiToolSyncClient.LeaseGoogleCredentialAsync(
+                    sync.BaseUrl, token, sync.ClientId, row.Id,
+                    forceRefresh: false,
+                    exclusiveDesktop: sync.ExclusiveDesktopGoogleLease,
+                    deviceId: deviceId,
+                    deviceName: deviceName,
+                    forceTakeover: true,
+                    leasePurpose: "desktop");
+            }
 
-            // 3. 关闭运行中客户端 → 写入 AI-Tool 下发的专属 4 元组设备指纹 → 写入凭据 → 重启原运行程序
+            // 4. 关闭运行中客户端 → 写入 AI-Tool 下发的专属 4 元组设备指纹 → 写入凭据 → 重启原运行程序
             var result = await AppServices.GoogleAiToolSwitcher.ApplyLeaseAsync(
-                lease, AppServices.AccountStore, AppServices.SwitchService, AppServices.Config!);
+                lease, AppServices.AccountStore, AppServices.SwitchService, AppServices.Config!,
+                liveWindows: row.Model.Windows,
+                lastQuotaCheckedAt: row.Model.LastQuotaCheckedAt);
 
             if (!result.Success)
             {
@@ -332,8 +429,23 @@ public partial class GoogleAiToolAccountsViewModel : ObservableObject, IDisposab
             AppServices.RecordSwitchedAccountForEnhancement(lease.Email);
             AppServices.SaveConfigInBackground();
 
-            // 同步刷新内存中的卡片状态（指纹摘要 + 桌面独占态 + 当前使用高亮）
+            // 同步刷新内存中的卡片状态（指纹摘要 + 桌面独占态 + 当前本机租约标记 + 当前使用高亮）
+            foreach (var other in Accounts)
+            {
+                if (!string.Equals(other.Id, row.Id, StringComparison.OrdinalIgnoreCase)
+                    && AiToolSyncClient.IsLeaseHeldByCurrentDevice(other.Model.ActiveLease, deviceId, sync.ClientId))
+                {
+                    other.Model.ActiveLease = null;
+                }
+            }
             row.Model.IsEnabled = lease.ProxyEnabled;
+            row.Model.ActiveLease = lease.ActiveLease ?? new SyncActiveLeaseDto
+            {
+                ClientId = sync.ClientId,
+                DeviceId = deviceId,
+                DeviceName = deviceName,
+                LeasedAt = DateTimeOffset.UtcNow.ToString("O"),
+            };
             if (!string.IsNullOrEmpty(result.FingerprintShort))
             {
                 row.Model.HasDeviceProfile = true;
@@ -516,14 +628,18 @@ public partial class GoogleAiToolAccountsViewModel : ObservableObject, IDisposab
 
     private void RebuildRows(List<SyncGoogleAccountDto> list)
     {
-        string? activeId = AppServices.Config?.AiToolSync?.CurrentGoogleAiToolAccountId;
+        var sync = AppServices.Config?.AiToolSync;
+        string? activeId = sync?.CurrentGoogleAiToolAccountId;
         var rows = list.Select(item =>
             new GoogleAiToolAccountRowVm(
                 item,
-                !string.IsNullOrWhiteSpace(activeId) && string.Equals(item.Id, activeId, StringComparison.OrdinalIgnoreCase)))
+                !string.IsNullOrWhiteSpace(activeId) && string.Equals(item.Id, activeId, StringComparison.OrdinalIgnoreCase),
+                sync?.DeviceId,
+                sync?.ClientId))
             .ToList();
         Accounts = new ObservableCollection<GoogleAiToolAccountRowVm>(rows);
         ApplyFilter();
+        AccountsChanged?.Invoke();
     }
 
     private void ApplyFilter()

@@ -17,6 +17,13 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _refreshIntervalMinutes = "5";
     [ObservableProperty] private string _refreshConcurrency = "5";
     [ObservableProperty] private string _refreshSlideDelayMs = "200";
+    [ObservableProperty] private bool _autoSwitchEnabled;
+    [ObservableProperty] private string _autoSwitch5hThresholdPct = "15";
+    [ObservableProperty] private string _autoSwitchWeeklyThresholdPct = "10";
+    [ObservableProperty] private string _autoSwitchMinTargetPct = "30";
+    [ObservableProperty] private string _autoSwitchCooldownMinutes = "10";
+    [ObservableProperty] private bool _autoSwitchAllowTakeoverProxyPool;
+    private bool _suppressAutoSwitchSave;
     [ObservableProperty] private bool _autoStart;
     [ObservableProperty] private bool _quietStart;
     [ObservableProperty] private bool _autoStartProxy;
@@ -34,6 +41,10 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private string _cliExecutable = "";
     [ObservableProperty] private string _classicExecutable = "";
     [ObservableProperty] private string _dataDirectory = "";
+    [ObservableProperty] private string _dataStorageModeLabel = "程序根目录 data";
+    [ObservableProperty] private string _dataMigrationNotice = "";
+    [ObservableProperty] private string _legacyDataDirectoryHint = "";
+    [ObservableProperty] private bool _hasLegacyDataDirectory;
     [ObservableProperty] private string _userAgentOverride = "";
     [ObservableProperty] private string _baselineUserAgent = HubFingerprint.Baseline();
 
@@ -118,6 +129,27 @@ public partial class SettingsViewModel : ObservableObject
         Toast?.Invoke($"已按 {days} 天周期完成清理：日志 {logs} 个 · 流量记录 {traffic} 条 · 额度/时间线 {quota} 条");
     }
 
+    partial void OnAutoSwitchEnabledChanged(bool value) => PersistAutoSwitchTogglesIfReady();
+    partial void OnAutoSwitchAllowTakeoverProxyPoolChanged(bool value) => PersistAutoSwitchTogglesIfReady();
+
+    private void PersistAutoSwitchTogglesIfReady()
+    {
+        if (_suppressAutoSwitchSave || AppServices.Config is null) return;
+        AppServices.Config.AutoSwitch ??= new AutoSwitchConfig();
+        AppServices.Config.AutoSwitch.Enabled = AutoSwitchEnabled;
+        AppServices.Config.AutoSwitch.AllowTakeoverProxyPoolAccount = AutoSwitchAllowTakeoverProxyPool;
+        if (int.TryParse(AutoSwitch5hThresholdPct, out var t5h))
+            AppServices.Config.AutoSwitch.Gemini5hThresholdPct = t5h;
+        if (int.TryParse(AutoSwitchWeeklyThresholdPct, out var twk))
+            AppServices.Config.AutoSwitch.GeminiWeeklyThresholdPct = twk;
+        if (int.TryParse(AutoSwitchMinTargetPct, out var tmin))
+            AppServices.Config.AutoSwitch.MinTargetRemainingPct = tmin;
+        if (int.TryParse(AutoSwitchCooldownMinutes, out var tcd))
+            AppServices.Config.AutoSwitch.CooldownMinutes = tcd;
+        AppServices.Config.AutoSwitch.EnsureNormalized();
+        AppServices.SaveConfigInBackground();
+    }
+
     public void ReloadFromConfig()
     {
         if (AppServices.Config is null) return;
@@ -127,6 +159,22 @@ public partial class SettingsViewModel : ObservableObject
         RefreshIntervalMinutes = c.AutoRefresh.IntervalMinutes.ToString();
         RefreshConcurrency = c.AutoRefresh.Concurrency.ToString();
         RefreshSlideDelayMs = c.AutoRefresh.SlideDelayMs.ToString();
+        _suppressAutoSwitchSave = true;
+        try
+        {
+            c.AutoSwitch ??= new AutoSwitchConfig();
+            c.AutoSwitch.EnsureNormalized();
+            AutoSwitchEnabled = c.AutoSwitch.Enabled;
+            AutoSwitch5hThresholdPct = c.AutoSwitch.Gemini5hThresholdPct.ToString();
+            AutoSwitchWeeklyThresholdPct = c.AutoSwitch.GeminiWeeklyThresholdPct.ToString();
+            AutoSwitchMinTargetPct = c.AutoSwitch.MinTargetRemainingPct.ToString();
+            AutoSwitchCooldownMinutes = c.AutoSwitch.CooldownMinutes.ToString();
+            AutoSwitchAllowTakeoverProxyPool = c.AutoSwitch.AllowTakeoverProxyPoolAccount;
+        }
+        finally
+        {
+            _suppressAutoSwitchSave = false;
+        }
         AutoStart = c.General.AutoStart;
         QuietStart = c.General.QuietStart;
         AutoStartProxy = c.General.AutoStartProxy;
@@ -138,6 +186,14 @@ public partial class SettingsViewModel : ObservableObject
         CliExecutable = c.Paths.CliExecutable ?? "";
         ClassicExecutable = c.Paths.ClassicExecutable ?? "";
         DataDirectory = Core.Common.Utils.AppPaths.DataDirectory;
+        DataStorageModeLabel = Core.Common.Utils.AppPaths.IsUsingPortableDataDirectory ? "程序根目录 data" : "AppData 目录";
+        if (!string.IsNullOrWhiteSpace(Core.Common.Utils.AppPaths.LastMigratedFromDirectory))
+            DataMigrationNotice = $"本次启动已自动从旧目录无损迁移 {Core.Common.Utils.AppPaths.LastMigratedFileCount} 个文件（旧目录保留作备份）";
+        var legacyDir = Core.Common.Utils.AppPaths.FindBestLegacyDataDirectory();
+        HasLegacyDataDirectory = !string.IsNullOrWhiteSpace(legacyDir);
+        LegacyDataDirectoryHint = HasLegacyDataDirectory
+            ? $"检测到旧版数据目录：{legacyDir}（自动迁移仅在 data 目录为空时执行；如需重新导入可点击右侧按钮，导入前自动备份当前文件）"
+            : "";
         UserAgentOverride = c.UserAgent?.Override ?? "";
         BaselineUserAgent = HubFingerprint.Baseline();
         ToolUpdates.ReloadFromConfig();
@@ -323,6 +379,31 @@ public partial class SettingsViewModel : ObservableObject
     }
 
     [RelayCommand]
+    public async Task MigrateLegacyDataAsync()
+    {
+        var legacyDir = Core.Common.Utils.AppPaths.FindBestLegacyDataDirectory();
+        if (string.IsNullOrWhiteSpace(legacyDir))
+        {
+            Toast?.Invoke("未检测到可迁移的旧版数据目录");
+            return;
+        }
+
+        string targetDir = Core.Common.Utils.AppPaths.DataDirectory;
+        var confirm = System.Windows.MessageBox.Show(
+            $"确定将旧版数据重新导入到当前数据目录吗？\n\n源目录（不会删除）：\n{legacyDir}\n\n目标目录：\n{targetDir}\n\n说明：目标目录中已有的同名文件在覆盖前会自动备份为 .pre-migrate.bak；导入完成后请重启软件生效。",
+            "从旧目录迁移数据",
+            System.Windows.MessageBoxButton.OKCancel,
+            System.Windows.MessageBoxImage.Information);
+        if (confirm != System.Windows.MessageBoxResult.OK) return;
+
+        var (ok, copied, msg) = await Task.Run(() =>
+            Core.Common.Utils.AppPaths.ForceMigrateFromLegacyDirectory(legacyDir, targetDir));
+        if (ok)
+            DataMigrationNotice = $"已手动迁移 {copied} 个文件，请重启 AIToolManager 使全部模块加载迁移后的数据";
+        Toast?.Invoke(msg);
+    }
+
+    [RelayCommand]
     public async Task ExportAccountsAsync()
     {
         if (AppServices.AccountStore is null) return;
@@ -421,6 +502,15 @@ public partial class SettingsViewModel : ObservableObject
         RefreshSlideDelayMs = slideDelayMs.ToString();
         DataRetentionDays = retentionDays.ToString();
 
+        int autoSw5h = int.TryParse(AutoSwitch5hThresholdPct, out var as5) ? Math.Clamp(as5, 1, 95) : 15;
+        int autoSwWk = int.TryParse(AutoSwitchWeeklyThresholdPct, out var asw) ? Math.Clamp(asw, 0, 95) : 10;
+        int autoSwMin = int.TryParse(AutoSwitchMinTargetPct, out var asm) ? Math.Clamp(asm, 5, 100) : 30;
+        int autoSwCool = int.TryParse(AutoSwitchCooldownMinutes, out var asc) ? Math.Clamp(asc, 1, 1440) : 10;
+        AutoSwitch5hThresholdPct = autoSw5h.ToString();
+        AutoSwitchWeeklyThresholdPct = autoSwWk.ToString();
+        AutoSwitchMinTargetPct = autoSwMin.ToString();
+        AutoSwitchCooldownMinutes = autoSwCool.ToString();
+
         // 2. 应用开机自启计划任务（schtasks.exe 可能耗时数秒，必须放在后台线程，绝不阻塞 UI）
         var c = AppServices.Config;
         bool desiredAutoStart = AutoStart;
@@ -449,6 +539,13 @@ public partial class SettingsViewModel : ObservableObject
         c.AutoRefresh.IntervalMinutes = interval;
         c.AutoRefresh.Concurrency = concurrency;
         c.AutoRefresh.SlideDelayMs = slideDelayMs;
+        c.AutoSwitch ??= new AutoSwitchConfig();
+        c.AutoSwitch.Enabled = AutoSwitchEnabled;
+        c.AutoSwitch.Gemini5hThresholdPct = autoSw5h;
+        c.AutoSwitch.GeminiWeeklyThresholdPct = autoSwWk;
+        c.AutoSwitch.MinTargetRemainingPct = autoSwMin;
+        c.AutoSwitch.CooldownMinutes = autoSwCool;
+        c.AutoSwitch.AllowTakeoverProxyPoolAccount = AutoSwitchAllowTakeoverProxyPool;
         c.General.QuietStart = QuietStart;
         c.General.AutoStartProxy = AutoStartProxy;
         c.General.DataRetentionDays = retentionDays;

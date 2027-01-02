@@ -23,7 +23,7 @@ public static class WarmupPolicyEvaluator
             AntigravityWarmupConfig.ScopeAll => true,
             AntigravityWarmupConfig.ScopeSelected => selectedIds is not null
                 && selectedIds.Any(id => string.Equals(id, candidate.Id, StringComparison.OrdinalIgnoreCase)),
-            _ => !candidate.IsAiToolManaged || !candidate.IsProxyActiveInAiTool,
+            _ => !candidate.IsAiToolManaged || (!candidate.IsProxyActiveInAiTool && !candidate.IsLeasedByOtherDevice),
         };
     }
 

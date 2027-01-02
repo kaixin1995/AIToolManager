@@ -5,6 +5,8 @@
     <UserControl.Resources>
         <views:InverseBoolConverter x:Key="InverseBoolConverter"/>
         <views:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <views:BoolToVisibilityConverter x:Key="InverseBoolToVis" Invert="True"/>
+        <views:StringNotEmptyToVisibilityConverter x:Key="StrToVis"/>
         <views:StringEqualsConverter x:Key="StrEq"/>
         <views:StatusToVisibilityConverter x:Key="StatusSuccess" MatchKind="success"/>
         <views:StatusToVisibilityConverter x:Key="StatusWarning" MatchKind="warning"/>
@@ -180,6 +182,54 @@
                 </Border>
             </Grid>
 
+            <!-- Antigravity 低额度自动切号（严格遵守桌面独占与多机租约防封号守卫） -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,10">
+                <StackPanel>
+                    <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Antigravity 低额度自动切号（独占防封号）" Style="{DynamicResource TextSection}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                        <CheckBox Grid.Column="1" Style="{DynamicResource ToggleSwitch}" Content="启用自动切号"
+                                  IsChecked="{Binding AutoSwitchEnabled}" VerticalAlignment="Center"/>
+                    </Grid>
+
+                    <WrapPanel Margin="0,2,0,8">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                            <TextBlock Text="5H 剩余 ≤" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox Style="{DynamicResource InputMono}" Width="54" Padding="6,4" VerticalAlignment="Center"
+                                     Text="{Binding AutoSwitch5hThresholdPct, UpdateSourceTrigger=PropertyChanged}"/>
+                            <TextBlock Text="%" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                            <TextBlock Text="周剩余 ≤" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox Style="{DynamicResource InputMono}" Width="54" Padding="6,4" VerticalAlignment="Center"
+                                     Text="{Binding AutoSwitchWeeklyThresholdPct, UpdateSourceTrigger=PropertyChanged}"/>
+                            <TextBlock Text="%" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,4">
+                            <TextBlock Text="目标至少 ≥" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox Style="{DynamicResource InputMono}" Width="54" Padding="6,4" VerticalAlignment="Center"
+                                     Text="{Binding AutoSwitchMinTargetPct, UpdateSourceTrigger=PropertyChanged}"/>
+                            <TextBlock Text="%" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
+                            <TextBlock Text="冷却" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <TextBox Style="{DynamicResource InputMono}" Width="54" Padding="6,4" VerticalAlignment="Center"
+                                     Text="{Binding AutoSwitchCooldownMinutes, UpdateSourceTrigger=PropertyChanged}"/>
+                            <TextBlock Text="分钟" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                        </StackPanel>
+                    </WrapPanel>
+
+                    <CheckBox Style="{DynamicResource ToggleSwitch}" Content="允许自动停用 AI-Tool 代理池账号切入独占（默认仅选空闲未入池账号）"
+                              FontSize="11.5" IsChecked="{Binding AutoSwitchAllowTakeoverProxyPool}" Margin="0,0,0,6"/>
+
+                    <TextBlock Text="安全守卫：自动切号在每次后台刷额后评估，强制启用桌面独占且永不抢占他机使用中的账号（遇 409 冲突自动顺延下一候选或跳过），避免双机并发封号。"
+                               Style="{DynamicResource TextMuted}" FontSize="11" TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
+
             <!-- AI 工具安装与版本升级（方案 B：收口于系统设置） -->
             <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
                 <StackPanel>
@@ -247,8 +297,7 @@
                     <ItemsControl ItemsSource="{Binding ToolUpdates.Tools}">
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border Padding="10,8" BorderBrush="{DynamicResource Brush.Divider}" BorderThickness="0,0,0,1"
-                                        ToolTip="{Binding RowTooltip}">
+                                <Border Padding="10,8" BorderBrush="{DynamicResource Brush.Divider}" BorderThickness="0,0,0,1">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto"/>
@@ -272,7 +321,8 @@
                                             </Ellipse.Style>
                                         </Ellipse>
 
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0"
+                                                    ToolTip="{Binding RowTooltip}">
                                             <WrapPanel VerticalAlignment="Center">
                                                 <TextBlock Text="{Binding DisplayName}" Style="{DynamicResource TextBase}" FontWeight="SemiBold" Margin="0,0,6,0"/>
                                                 <Border Style="{DynamicResource BadgeMuted}" Padding="5,1" Margin="0,0,5,0">
@@ -308,7 +358,8 @@
                                                         </Style>
                                                     </TextBlock.Style>
                                                 </TextBlock>
-                                                <TextBlock Text="{Binding InstallSourceLabel}" Style="{DynamicResource TextMuted}" FontSize="10.5"/>
+                                                <TextBlock Text="{Binding InstallSourceLabel}" Style="{DynamicResource TextMuted}" FontSize="10.5"
+                                                           Visibility="{Binding InstallSourceLabel, Converter={StaticResource StrToVis}}"/>
                                             </WrapPanel>
                                         </StackPanel>
 
@@ -317,22 +368,16 @@
                                                     Visibility="{Binding HasChangelog, Converter={StaticResource BoolToVis}}"
                                                     Command="{Binding DataContext.ToolUpdates.OpenChangelogCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                     CommandParameter="{Binding}"/>
-                                            <Button Content="{Binding PrimaryActionLabel}"
+                                            <Button Style="{DynamicResource BtnPrimaryCompact}" Content="{Binding PrimaryActionLabel}"
+                                                    Visibility="{Binding IsPrimaryHighlight, Converter={StaticResource BoolToVis}}"
                                                     IsEnabled="{Binding DataContext.ToolUpdates.IsInstalling, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource InverseBoolConverter}, FallbackValue=True}"
                                                     Command="{Binding DataContext.ToolUpdates.InstallOrUpgradeToolCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                    CommandParameter="{Binding}">
-                                                <Button.Style>
-                                                    <Style TargetType="Button" BasedOn="{StaticResource BtnCompact}">
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding IsPrimaryHighlight}" Value="True">
-                                                                <Setter Property="Background" Value="{DynamicResource Brush.PrimarySolid}"/>
-                                                                <Setter Property="BorderBrush" Value="{DynamicResource Brush.PrimarySolid}"/>
-                                                                <Setter Property="Foreground" Value="#FFFFFF"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Button.Style>
-                                            </Button>
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Style="{DynamicResource BtnCompact}" Content="{Binding PrimaryActionLabel}"
+                                                    Visibility="{Binding IsPrimaryHighlight, Converter={StaticResource InverseBoolToVis}}"
+                                                    IsEnabled="{Binding DataContext.ToolUpdates.IsInstalling, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource InverseBoolConverter}, FallbackValue=True}"
+                                                    Command="{Binding DataContext.ToolUpdates.InstallOrUpgradeToolCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
                                         </StackPanel>
                                     </Grid>
                                 </Border>
@@ -512,9 +557,18 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
-                            <TextBlock Text="本地数据、日志与备份" Style="{DynamicResource TextSection}"/>
+                            <WrapPanel VerticalAlignment="Center">
+                                <TextBlock Text="本地数据、日志与备份" Style="{DynamicResource TextSection}" Margin="0,0,8,0"/>
+                                <Border Style="{DynamicResource BadgeSuccess}" Padding="5,1" VerticalAlignment="Center">
+                                    <TextBlock Style="{DynamicResource BadgeText}" FontSize="9.5"
+                                               Text="{Binding DataStorageModeLabel}" Foreground="{DynamicResource Brush.Success}"/>
+                                </Border>
+                            </WrapPanel>
                             <TextBlock Text="{Binding DataDirectory}" FontFamily="{StaticResource Font.Mono}"
                                        Style="{DynamicResource TextMuted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding DataMigrationNotice}" Foreground="{DynamicResource Brush.Success}"
+                                       FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"
+                                       Visibility="{Binding DataMigrationNotice, Converter={StaticResource StrToVis}}"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button Style="{DynamicResource BtnSecondary}" Content="导出账号备份" Margin="0,0,8,0"
@@ -525,6 +579,22 @@
                                     Command="{Binding OpenDataFolderCommand}"/>
                         </StackPanel>
                     </Grid>
+
+                    <!-- 旧版 AppData 数据目录提示与手动迁移入口 -->
+                    <Border Style="{DynamicResource CardInset}" Padding="10,7" Margin="0,10,0,0"
+                            Visibility="{Binding HasLegacyDataDirectory, Converter={StaticResource BoolToVis}}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="{Binding LegacyDataDirectoryHint}"
+                                       Style="{DynamicResource TextMuted}" FontSize="11"
+                                       TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                            <Button Grid.Column="1" Style="{DynamicResource BtnCompact}" Content="从旧目录迁移"
+                                    VerticalAlignment="Center" Command="{Binding MigrateLegacyDataCommand}"/>
+                        </Grid>
+                    </Border>
 
                     <Border Height="1" Background="{DynamicResource Brush.Border}" Margin="0,14,0,12"/>
 

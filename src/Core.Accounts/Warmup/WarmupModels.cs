@@ -51,6 +51,7 @@ public sealed class WarmupAccountCandidate
     public string PlanTier { get; init; } = "";
     public bool IsAiToolManaged { get; init; }
     public bool IsProxyActiveInAiTool { get; init; }
+    public bool IsLeasedByOtherDevice { get; init; }
     public bool IsHealthy { get; init; } = true;
     public string StatusNote { get; init; } = "正常";
     public string DeviceProfileFingerprint { get; init; } = "";
@@ -103,7 +104,7 @@ public sealed class WarmupAccountCandidate
         };
     }
 
-    public static WarmupAccountCandidate FromGoogleAiToolDto(SyncGoogleAccountDto dto)
+    public static WarmupAccountCandidate FromGoogleAiToolDto(SyncGoogleAccountDto dto, bool isLeasedByOtherDevice = false)
     {
         var gemini = ExtractAiToolPool(dto, "gemini", new[] { "gemini-weekly", "gemini" }, new[] { "gemini-5h" });
         var claude = ExtractAiToolPool(dto, "claude", new[] { "claude-gpt-oss", "claude-weekly" }, new[] { "claude-5h" });
@@ -111,8 +112,9 @@ public sealed class WarmupAccountCandidate
         string statusNote = dto.DisabledByUpstream ? "上游封禁"
             : dto.RequiresReauth ? "需重授权"
             : dto.IsQuotaCooling ? "额度冷却"
+            : isLeasedByOtherDevice ? "他机使用中"
             : dto.IsEnabled ? "代理池运行中"
-            : "桌面独占";
+            : "桌面可用";
 
         return new WarmupAccountCandidate
         {
@@ -123,6 +125,7 @@ public sealed class WarmupAccountCandidate
             PlanTier = string.IsNullOrWhiteSpace(dto.SubscriptionTier) ? "ANTIGRAVITY" : dto.SubscriptionTier.Trim().ToUpperInvariant(),
             IsAiToolManaged = true,
             IsProxyActiveInAiTool = dto.IsEnabled,
+            IsLeasedByOtherDevice = isLeasedByOtherDevice,
             IsHealthy = healthy,
             StatusNote = statusNote,
             DeviceProfileFingerprint = dto.DeviceProfileFingerprint ?? "",

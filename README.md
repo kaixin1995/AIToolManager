@@ -225,7 +225,7 @@
 - **400ms 高频多会话独立 `tok/s`**：按 `conversationId` 独立增量流式采样，分屏多会话互不串值，生成结束后无缝回落 SQLite 精确值；
 - **输入框内联 Gemini 5H & 周限额条** + **360° 仅外边框工作流光**（6 套配色）+ **左侧运行中任务翡翠胶囊高亮** + **上下文占用圆环**；
 - **用量与费用看板（`Alt + 6`）**：支持按时间范围与账号筛选，顶部切换 **用量概览 / 最近会话 / 请求事件 / 错误事件 / 模型单价** 5 个独立视图；
-- **免编译秒级热覆盖与 AI 接管适配**：将脚本放入 `%APPDATA%\AIToolManager\enhancement\scripts-override\` 后点 **「重新注入」** 即刻生效；内置 [`scripts/adapt-antigravity.ps1`](scripts/adapt-antigravity.ps1) 与 [`.agent/skills/maintain-enhancement/SKILL.md`](.agent/skills/maintain-enhancement/SKILL.md) 方便 Antigravity 升级时快速诊断与替身演练。
+- **免编译秒级热覆盖与 AI 接管适配**：将脚本放入 `<程序根目录>\data\enhancement\scripts-override\`（若程序目录不可写则回退 `%APPDATA%\AIToolManager\enhancement\scripts-override\`）后点 **「重新注入」** 即刻生效；内置 [`scripts/adapt-antigravity.ps1`](scripts/adapt-antigravity.ps1) 与 [`.agent/skills/maintain-enhancement/SKILL.md`](.agent/skills/maintain-enhancement/SKILL.md) 方便 Antigravity 升级时快速诊断与替身演练。
 
 ---
 
@@ -325,10 +325,10 @@ Codex Desktop（Microsoft Store MSIX）的 Rust 后台引擎位于 `%LOCALAPPDAT
 </details>
 
 <details>
-<summary><b>Q4：账号数据与配置文件保存在哪里？如何开启便携模式（Portable Mode）？</b></summary>
+<summary><b>Q4：账号数据、使用情况与配置文件保存在哪里？如何迁移旧版本数据？</b></summary>
 
-- **默认路径**：`%APPDATA%\AIToolManager`（内含 `config.json`、`accounts/` 账号库、`logs/` 运行日志；首次从旧版 `AntigravityAccountManager` 升级时自动无损平滑迁移）；
-- **便携模式**：在 `AIToolManager.exe` 同级目录下新建一个名为 `portable.flag` 的空白文件并重启软件，所有配置与账号数据将自动保存在程序同级的 `data/` 文件夹内。
+- **默认路径（开箱便携）**：程序根目录下的 `data\` 文件夹（内含 `config.json`、`accounts.json` / `accounts/`、`device_original.json`、`enhancement/` 增强统计与价目表、`traffic-history.json`、`codex-usage-cursor.json`、`google-usage-cursor.json`、`logs/` 等全部数据）；仅当程序目录只读不可写时，才自动回退到 `%APPDATA%\AIToolManager`；
+- **自动无损迁移**：首次启动新版本时，若 `data\` 为空，程序会自动按优先级从旧目录 `%APPDATA%\AIToolManager` 或更早的 `%APPDATA%\AntigravityAccountManager` 无损复制全部数据（跳过临时 `warmup-profiles\`，**绝不删除旧目录**，保留作备份）；如需手动重新导入，可在 **「系统设置 → 本地数据、日志与备份」** 中点击 **「从旧目录迁移」**（覆盖前自动生成 `.pre-migrate.bak` 备份）。
 </details>
 
 <details>

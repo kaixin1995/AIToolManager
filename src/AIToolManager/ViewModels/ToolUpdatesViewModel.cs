@@ -23,11 +23,12 @@ public sealed class AiToolRowVm : ObservableObject
     public bool HasInstalledPath => !string.IsNullOrWhiteSpace(Snapshot.InstalledPath);
     public string ChangelogUrl => Snapshot.ReleaseUrl ?? Snapshot.Definition.ChangelogUrl;
     public bool HasChangelog => !string.IsNullOrWhiteSpace(ChangelogUrl);
-    public string InstallSourceLabel => Snapshot.InstallSource;
+    public string InstallSourceLabel => Snapshot.IsInstalled ? Snapshot.InstallSource : "";
 
     public string CategoryLabel => Snapshot.Definition.Category switch
     {
         AiToolCategory.CoreClient => "核心客户端",
+        AiToolCategory.CompanionDesktop => "常用桌面",
         AiToolCategory.CompanionCli => "常用 CLI",
         _ => "管理器自身",
     };
@@ -77,7 +78,8 @@ public sealed class AiToolRowVm : ObservableObject
     {
         AiToolInstallMethod.GitHubSelfRelease => Snapshot.UpdateAvailable ? "下载新版" : "发布页",
         AiToolInstallMethod.MsixStoreOrOfficial => Snapshot.IsInstalled ? "检查升级" : "官方下载",
-        AiToolInstallMethod.AntigravityDesktopDownloader => Snapshot.UpdateAvailable ? "下载升级" : (Snapshot.IsInstalled ? "重装/检查" : "下载安装"),
+        AiToolInstallMethod.AntigravityDesktopDownloader or AiToolInstallMethod.DeepSeekHarnessDesktopDownloader
+            => Snapshot.UpdateAvailable ? "下载升级" : (Snapshot.IsInstalled ? "重装/检查" : "下载安装"),
         _ => Snapshot.UpdateAvailable ? "升级" : (Snapshot.IsInstalled ? "更新" : "安装"),
     };
 
@@ -207,7 +209,7 @@ public partial class ToolUpdatesViewModel : ObservableObject, IDisposable
         UpdateCount = updates;
         HasUpdatableCliTools = snapshots.Any(s =>
             s.UpdateAvailable
-            && s.Definition.InstallMethod is AiToolInstallMethod.AgyCliInstallerOrUpdater or AiToolInstallMethod.NpmGlobalOrWinget);
+            && s.Definition.SupportsSilentCliUpgrade);
 
         var lastChecked = snapshots.Select(s => s.CheckedAtUtc).Where(t => t > DateTimeOffset.MinValue).DefaultIfEmpty().Max();
         string timePart = lastChecked > DateTimeOffset.MinValue
@@ -256,6 +258,7 @@ public partial class ToolUpdatesViewModel : ObservableObject, IDisposable
         {
             var list = await AppServices.ToolUpdates.CheckAllAsync(forceRefreshDiscovery: true);
             ApplySnapshots(list);
+            ToolsInventoryChanged?.Invoke();
             if (!silentToast)
             {
                 int updates = list.Count(s => s.UpdateAvailable);
@@ -287,7 +290,7 @@ public partial class ToolUpdatesViewModel : ObservableObject, IDisposable
         if (AppServices.ToolUpdates is null || IsInstalling) return;
         var targets = Tools.Where(t =>
             t.Snapshot.UpdateAvailable
-            && t.Snapshot.Definition.InstallMethod is AiToolInstallMethod.AgyCliInstallerOrUpdater or AiToolInstallMethod.NpmGlobalOrWinget)
+            && t.Snapshot.Definition.SupportsSilentCliUpgrade)
             .ToList();
         if (targets.Count == 0)
         {

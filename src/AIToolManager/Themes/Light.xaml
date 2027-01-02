@@ -53,9 +53,11 @@
     <!-- 语义点缀色（Emerald / Amber / Rose / Violet） -->
     <SolidColorBrush x:Key="Brush.Success" Color="#059669"/>
     <SolidColorBrush x:Key="Brush.SuccessSoft" Color="#1610B981"/>
+    <SolidColorBrush x:Key="Brush.SuccessSoftHover" Color="#2610B981"/>
     <SolidColorBrush x:Key="Brush.Warning" Color="#D97706"/>
     <SolidColorBrush x:Key="Brush.WarningSoft" Color="#18F59E0B"/>
     <SolidColorBrush x:Key="Brush.Error" Color="#E11D48"/>
+    <SolidColorBrush x:Key="Brush.ErrorHover" Color="#BE123C"/>
     <SolidColorBrush x:Key="Brush.ErrorSoft" Color="#16F43F5E"/>
     <SolidColorBrush x:Key="Brush.Info" Color="#2563EB"/>
     <SolidColorBrush x:Key="Brush.InfoSoft" Color="#162563EB"/>

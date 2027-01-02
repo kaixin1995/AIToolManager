@@ -27,7 +27,8 @@ public static class AiToolVersionParser
     }
 
     /// <summary>
-    /// 比较两个版本号（自动忽略末尾多余的 .0，如 2.43.1.0 == 2.43.1；预发布版本低于正式版）。
+    /// 按 SemVer 2.0 比较两个版本号（自动忽略末尾多余的 .0，如 2.43.1.0 == 2.43.1；
+    /// 预发布版本低于正式版，预发布分段如 rc.2 &lt; rc.10 按数值比较）。
     /// 若任一版本号无法解析则返回 null。
     /// </summary>
     public static int? Compare(string? left, string? right)
@@ -47,12 +48,95 @@ public static class AiToolVersionParser
         bool lIsPre = !string.IsNullOrEmpty(lPre);
         bool rIsPre = !string.IsNullOrEmpty(rPre);
         if (lIsPre == rIsPre)
-            return lIsPre ? string.Compare(lPre, rPre, StringComparison.OrdinalIgnoreCase) : 0;
+            return lIsPre ? ComparePreRelease(lPre!, rPre!) : 0;
         return lIsPre ? -1 : 1;
     }
 
     public static bool IsUpdateAvailable(string? localVersion, string? latestVersion)
         => Compare(localVersion, latestVersion) is < 0;
+
+    /// <summary>
+    /// 解析 electron-updater 的 .yml 更新清单（如 stable.yml / latest.yml），
+    /// 提取 version、path（回退 files[0].url）与 releaseDate。
+    /// </summary>
+    public static (string? Version, string? FilePath, string? ReleaseDate) ParseElectronUpdaterYaml(string? yaml)
+    {
+        if (string.IsNullOrWhiteSpace(yaml)) return (null, null, null);
+
+        string? version = null;
+        string? path = null;
+        string? firstFileUrl = null;
+        string? releaseDate = null;
+        bool inFiles = false;
+
+        foreach (var rawLine in yaml.Split('\n'))
+        {
+            string line = rawLine.TrimEnd('\r');
+            string trimmed = line.Trim();
+            if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith('#')) continue;
+
+            bool isTopLevel = line.Length > 0 && !char.IsWhiteSpace(line[0]);
+            if (isTopLevel)
+            {
+                inFiles = false;
+                if (trimmed.StartsWith("version:", StringComparison.OrdinalIgnoreCase))
+                    version = UnquoteYamlValue(trimmed["version:".Length..]);
+                else if (trimmed.StartsWith("path:", StringComparison.OrdinalIgnoreCase))
+                    path = UnquoteYamlValue(trimmed["path:".Length..]);
+                else if (trimmed.StartsWith("releaseDate:", StringComparison.OrdinalIgnoreCase))
+                    releaseDate = UnquoteYamlValue(trimmed["releaseDate:".Length..]);
+                else if (string.Equals(trimmed, "files:", StringComparison.OrdinalIgnoreCase))
+                    inFiles = true;
+            }
+            else if (inFiles && firstFileUrl is null)
+            {
+                string item = trimmed.StartsWith("- ", StringComparison.Ordinal) ? trimmed[2..].Trim() : trimmed;
+                if (item.StartsWith("url:", StringComparison.OrdinalIgnoreCase))
+                    firstFileUrl = UnquoteYamlValue(item["url:".Length..]);
+            }
+        }
+
+        string? cleanVer = ExtractVersion(version) ?? (string.IsNullOrWhiteSpace(version) ? null : version.Trim());
+        string? resolvedPath = !string.IsNullOrWhiteSpace(path) ? path : firstFileUrl;
+        return (cleanVer, string.IsNullOrWhiteSpace(resolvedPath) ? null : resolvedPath, string.IsNullOrWhiteSpace(releaseDate) ? null : releaseDate);
+    }
+
+    private static string UnquoteYamlValue(string raw)
+    {
+        string val = raw.Trim();
+        if (val.Length >= 2 && ((val[0] == '\'' && val[^1] == '\'') || (val[0] == '"' && val[^1] == '"')))
+            val = val[1..^1].Trim();
+        return val;
+    }
+
+    private static int ComparePreRelease(string left, string right)
+    {
+        var lParts = left.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        var rParts = right.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        int minLen = Math.Min(lParts.Length, rParts.Length);
+        for (int i = 0; i < minLen; i++)
+        {
+            string ls = lParts[i];
+            string rs = rParts[i];
+            bool lNum = int.TryParse(ls, out int li) && li >= 0;
+            bool rNum = int.TryParse(rs, out int ri) && ri >= 0;
+            if (lNum && rNum)
+            {
+                if (li != ri) return li.CompareTo(ri);
+            }
+            else if (lNum != rNum)
+            {
+                // SemVer 2.0：纯数字标识符优先级低于非数字标识符
+                return lNum ? -1 : 1;
+            }
+            else
+            {
+                int cmp = string.Compare(ls, rs, StringComparison.OrdinalIgnoreCase);
+                if (cmp != 0) return cmp;
+            }
+        }
+        return lParts.Length.CompareTo(rParts.Length);
+    }
 
     private static bool TryParse(string? raw, out int[] numbers, out string? preRelease)
     {

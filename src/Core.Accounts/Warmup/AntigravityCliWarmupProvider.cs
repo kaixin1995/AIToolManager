@@ -223,7 +223,9 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
             try
             {
                 var remote = await _aiToolClient.ListGoogleAccountsAsync(sync.BaseUrl, token, sync.ClientId, ct).ConfigureAwait(false);
-                return remote.Select(WarmupAccountCandidate.FromGoogleAiToolDto).ToList();
+                return remote.Select(dto => WarmupAccountCandidate.FromGoogleAiToolDto(
+                    dto,
+                    AiToolSyncClient.IsLeaseHeldByOtherDevice(dto.ActiveLease, sync.DeviceId, sync.ClientId))).ToList();
             }
             catch (Exception ex)
             {
@@ -438,17 +440,21 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
 
             try
             {
-                // 关键风控约束：唤醒任务绝不传递 exclusiveDesktop: true，防止误停用 AI-Tool 代理池账号
+                // 关键风控约束：唤醒任务绝不传递 exclusiveDesktop: true，并显式标记 leasePurpose: "warmup"，防止误停用 AI-Tool 代理池或抢占他机桌面租约
+                string deviceId = sync.EnsureDeviceId();
+                string deviceName = sync.EffectiveDeviceName;
                 var lease = await _aiToolClient.LeaseGoogleCredentialAsync(
                     sync.BaseUrl, token, sync.ClientId, candidate.Id,
-                    forceRefresh: false, exclusiveDesktop: false, ct: ct).ConfigureAwait(false);
+                    forceRefresh: false, exclusiveDesktop: false,
+                    deviceId: deviceId, deviceName: deviceName, leasePurpose: "warmup", ct: ct).ConfigureAwait(false);
 
                 // 若租约返回空 access_token 或即将过期（<= 3 分钟），主动让 AI-Tool 服务端刷新一次
                 if (IsLeaseAccessTokenStale(lease))
                 {
                     lease = await _aiToolClient.LeaseGoogleCredentialAsync(
                         sync.BaseUrl, token, sync.ClientId, candidate.Id,
-                        forceRefresh: true, exclusiveDesktop: false, ct: ct).ConfigureAwait(false);
+                        forceRefresh: true, exclusiveDesktop: false,
+                        deviceId: deviceId, deviceName: deviceName, leasePurpose: "warmup", ct: ct).ConfigureAwait(false);
                 }
 
                 if (string.IsNullOrWhiteSpace(lease.RefreshToken))

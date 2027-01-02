@@ -1,6 +1,7 @@
 using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Core.Accounts.AiToolSync;
 using Core.Accounts.GoogleApi;
 using Core.Accounts.Models;
 using Core.Accounts.Switching;
@@ -146,6 +147,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     public event Func<SwitchTarget, string?, Task>? LaunchClientRequested;
     public event Action? AccountQuotaUpdated;
     public event Action<Account?, string>? ActiveAccountDetected;
+    public Func<IReadOnlyList<SyncGoogleAccountDto>>? CloudGoogleAccountsProvider { get; set; }
 
     public DashboardViewModel()
     {
@@ -232,22 +234,58 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         if (AppServices.AccountStore is null) return;
         try
         {
+            bool aiToolMode = AppServices.Config?.AiToolSync?.Enabled == true;
+            var cloudDtos = aiToolMode ? CloudGoogleAccountsProvider?.Invoke() : null;
+            bool useLiveCloud = aiToolMode && cloudDtos is { Count: > 0 };
+            string? localDeviceId = AppServices.Config?.AiToolSync?.DeviceId;
+            string? localClientId = AppServices.Config?.AiToolSync?.ClientId;
+            string? cloudActiveId = AppServices.Config?.AiToolSync?.CurrentGoogleAiToolAccountId;
+            string? cloudActiveEmail = AppServices.Config?.AiToolSync?.CurrentGoogleEmail;
+
             var summary = await Task.Run(() =>
             {
-                var accounts = AppServices.AccountStore.ListAll();
-                var rowMap = accounts.ToDictionary(a => a.Id, a => new AccountRowVm(a));
-                var map = accounts.ToDictionary(a => a.Id, a => a);
+                var localAccounts = AppServices.AccountStore.ListAll();
+                List<Account> accounts;
+                HashSet<string> busyOrOtherDeviceIds = new(StringComparer.OrdinalIgnoreCase);
+                HashSet<string> proxyActiveIds = new(StringComparer.OrdinalIgnoreCase);
+
+                if (useLiveCloud && cloudDtos is not null)
+                {
+                    var localByEmail = localAccounts
+                        .Where(a => !string.IsNullOrWhiteSpace(a.Email))
+                        .GroupBy(a => a.Email, StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+                    accounts = new List<Account>(cloudDtos.Count);
+                    foreach (var dto in cloudDtos)
+                    {
+                        Account? matchLocal = !string.IsNullOrWhiteSpace(dto.Email) && localByEmail.TryGetValue(dto.Email.Trim(), out var ml) ? ml : null;
+                        accounts.Add(SyncGoogleAccountProjector.ToAccount(dto, matchLocal, useDtoId: true));
+                        if (AiToolSyncClient.IsLeaseHeldByOtherDevice(dto.ActiveLease, localDeviceId, localClientId))
+                            busyOrOtherDeviceIds.Add(dto.Id);
+                        if (dto.IsEnabled)
+                            proxyActiveIds.Add(dto.Id);
+                    }
+                }
+                else
+                {
+                    accounts = localAccounts;
+                }
+
+                var rowMap = accounts.ToDictionary(a => a.Id, a => new AccountRowVm(a), StringComparer.OrdinalIgnoreCase);
+                var map = accounts.ToDictionary(a => a.Id, a => a, StringComparer.OrdinalIgnoreCase);
                 int total = accounts.Count;
                 int healthy = rowMap.Values.Count(r => r.StatusKind == "success");
                 int nextGen = rowMap.Values.Count(r => r.IsNextGenPlan);
                 var geminiPool = ComputePool(accounts, isClaude: false);
                 var claudePool = ComputePool(accounts, isClaude: true);
 
-                // 最优账号推荐（tier 权重 + 新模型套餐代际加分 + 账号优先级 + 5H与周配额综合余量 + LRU）
+                // 最优账号推荐（tier 权重 + 新模型套餐代际加分 + 账号优先级 + 5H与周配额综合余量 + LRU；AI-Tool 模式下避开他机占用账号）
                 Account? best = null; double bestScore = double.MinValue;
                 foreach (var a in accounts)
                 {
                     if (a.Disabled || a.HasSystemLock) continue;
+                    if (busyOrOtherDeviceIds.Contains(a.Id)) continue;
                     var caps = AccountCapabilityExtractor.Analyze(a);
                     var effTier = caps.EffectiveTier;
                     double tierScore = effTier switch { "ULTRA" => 2000, "PRO" => 1000, "ENTERPRISE" => 1000, _ => 0 };
@@ -258,7 +296,8 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
                     double modelGenBonus = (caps.HasNextGenModels && fiveHourQuota > 15 && weeklyQuota > 15) ? 400 : 0;
                     double priorityBonus = (100 - Math.Clamp(a.Priority, 1, 100)) * 2.0;
                     double lruHours = Math.Min(100, Math.Max(0, (Account.NowSec() - a.LastUsed) / 3600.0));
-                    double score = tierScore + modelGenBonus + priorityBonus + effectiveQuota + lruHours;
+                    double proxyPenalty = proxyActiveIds.Contains(a.Id) ? -50 : 0;
+                    double score = tierScore + modelGenBonus + priorityBonus + effectiveQuota + lruHours + proxyPenalty;
                     if (score > bestScore) { bestScore = score; best = a; }
                 }
 
@@ -278,7 +317,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
                     bestSub = $"{best.Email}  ·  5H 均值 {fAvg:0}% / 周池均值 {wAvg:0}%{capTag}";
                 }
 
-                return (rowMap, map, total, healthy, nextGen, geminiPool, claudePool, best, bestText, bestSub, bestTier);
+                return (localAccounts, rowMap, map, total, healthy, nextGen, geminiPool, claudePool, best, bestText, bestSub, bestTier);
             });
 
             var rowMap = summary.rowMap;
@@ -298,13 +337,34 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             BestAccountSubtitle = summary.bestSub;
             BestAccountTier = summary.bestTier;
 
-            // 客户端安装状态 + 当前账号配额快照（未安装端不误读共享凭据库）
+            // 客户端安装状态 + 当前账号配额快照（未安装端不误读共享凭据库；AI-Tool 模式优先映射云端实时额度）
             var (installed, classic, ide, agy) = await AppServices.SwitchService.DetectClientStatesAsync();
             ApplyInstalledClients(installed);
 
-            ClassicAccount = IsClassicInstalled && classic is not null && map.TryGetValue(classic, out var cAcc) ? cAcc : null;
-            IdeAccount = IsIdeInstalled && ide is not null && map.TryGetValue(ide, out var iAcc) ? iAcc : null;
-            AgyAccount = IsAgyInstalled && agy is not null && map.TryGetValue(agy, out var gAcc) ? gAcc : null;
+            Account? ResolveDetectedAccount(string? detectedLocalId)
+            {
+                if (!useLiveCloud)
+                    return detectedLocalId is not null && map.TryGetValue(detectedLocalId, out var localAcc) ? localAcc : null;
+
+                if (!string.IsNullOrWhiteSpace(cloudActiveId) && map.TryGetValue(cloudActiveId, out var cloudById))
+                    return cloudById;
+                if (!string.IsNullOrWhiteSpace(cloudActiveEmail))
+                {
+                    var byCfgEmail = map.Values.FirstOrDefault(a => string.Equals(a.Email, cloudActiveEmail, StringComparison.OrdinalIgnoreCase));
+                    if (byCfgEmail is not null) return byCfgEmail;
+                }
+                if (detectedLocalId is not null)
+                {
+                    var localObj = summary.localAccounts.FirstOrDefault(a => string.Equals(a.Id, detectedLocalId, StringComparison.OrdinalIgnoreCase));
+                    if (localObj is not null && !string.IsNullOrWhiteSpace(localObj.Email))
+                        return map.Values.FirstOrDefault(a => string.Equals(a.Email, localObj.Email, StringComparison.OrdinalIgnoreCase));
+                }
+                return null;
+            }
+
+            ClassicAccount = IsClassicInstalled ? ResolveDetectedAccount(classic) : null;
+            IdeAccount = IsIdeInstalled ? ResolveDetectedAccount(ide) : null;
+            AgyAccount = IsAgyInstalled ? ResolveDetectedAccount(agy) : null;
 
             ClassicAccountRow = ClassicAccount is not null && rowMap.TryGetValue(ClassicAccount.Id, out var cRow) ? cRow : null;
             IdeAccountRow = IdeAccount is not null && rowMap.TryGetValue(IdeAccount.Id, out var iRow) ? iRow : null;
@@ -314,7 +374,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             IdeActive = IdeAccount is not null;
             AgyActive = AgyAccount is not null;
 
-            var primaryCurrent = ClassicAccount ?? IdeAccount ?? AgyAccount;
+            var primaryCurrent = ClassicAccount ?? IdeAccount ?? AgyAccount ?? (useLiveCloud ? ResolveDetectedAccount(null) : null);
             HasCurrentAccount = primaryCurrent is not null;
             CurrentAccountRow = primaryCurrent is not null && rowMap.TryGetValue(primaryCurrent.Id, out var curRow) ? curRow : null;
             ShowDistinctCurrentAccountBanner = primaryCurrent is not null && primaryCurrent.Id != BestAccount?.Id;
@@ -331,7 +391,7 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
             }
             CurrentAccountClientsBadge = primaryClientLabels.Count > 0
                 ? $"已同步：{string.Join(" / ", primaryClientLabels)}"
-                : "已同步";
+                : (useLiveCloud ? "AI-Tool 当前激活" : "已同步");
             ActiveAccountDetected?.Invoke(primaryCurrent, string.Join(" / ", primaryClientLabels));
 
             static string FormatClientLabel(Account a)

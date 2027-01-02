@@ -222,7 +222,13 @@ public sealed class CodexSyncBackgroundWorker : IDisposable
         {
             // AI-Tool 服务端在此期间已抢先刷新：从服务端拉取权威最新凭据覆盖本地 ~/.codex/auth.json
             AppLog.Warn($"[codex-sync] 检测到服务端凭据已更新（409 冲突），自动从 AI-Tool 拉取权威最新凭据覆盖本地…");
-            var fresh = await _client.LeaseCodexCredentialAsync(sync.BaseUrl, token, sync.ClientId, active.AiToolAccountId, forceRefresh: false, ct).ConfigureAwait(false);
+            var fresh = await _client.LeaseCodexCredentialAsync(
+                sync.BaseUrl, token, sync.ClientId, active.AiToolAccountId,
+                forceRefresh: false,
+                deviceId: sync.EnsureDeviceId(),
+                deviceName: sync.EffectiveDeviceName,
+                forceTakeover: false,
+                ct: ct).ConfigureAwait(false);
             await _switcher.ApplyLeaseAsync(fresh, cfg, ensureOfficialConfig: false, restartRunningDesktopIfNeeded: false, ct).ConfigureAwait(false);
             _saveConfig?.Invoke(cfg);
         }

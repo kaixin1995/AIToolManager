@@ -13,11 +13,19 @@ public sealed class CodexAccountRowVm : ObservableObject
 {
     public SyncCodexAccountDto Model { get; }
     public bool IsCurrentAccount { get; }
+    public bool IsLeasedByOtherDevice { get; }
+    public string OtherDeviceLeaseBadgeText => $"他机使用中 · {AiToolSyncClient.FormatLeaseHolderShort(Model.ActiveLease)}";
+    public string OtherDeviceLeaseTooltip => $"⚠ 高风险：该 Codex 账号正被其他设备占用中\n{AiToolSyncClient.FormatLeaseHolderDetails(Model.ActiveLease)}\n多台设备并发使用同一账号可能触发令牌踩踏或风控";
 
-    public CodexAccountRowVm(SyncCodexAccountDto model, bool isCurrent)
+    public CodexAccountRowVm(
+        SyncCodexAccountDto model,
+        bool isCurrent,
+        string? localDeviceId = null,
+        string? localClientId = null)
     {
         Model = model;
         IsCurrentAccount = isCurrent;
+        IsLeasedByOtherDevice = AiToolSyncClient.IsLeaseHeldByOtherDevice(model.ActiveLease, localDeviceId, localClientId);
     }
 
     public string Id => Model.Id;
@@ -154,6 +162,11 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _currentActiveLabel = "当前未登录 Codex 账号";
 
     public event Action<string>? Toast;
+    internal Func<string, string, bool>? ConfirmRiskySwitch { get; set; }
+
+    private bool ConfirmRisk(string title, string message)
+        => ConfirmRiskySwitch?.Invoke(title, message)
+           ?? MessageBox.Show(message, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
 
     public CodexAccountsViewModel()
     {
@@ -321,6 +334,24 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
             return;
         }
 
+        string deviceId = sync.EnsureDeviceId();
+        string deviceName = sync.EffectiveDeviceName;
+        bool forceTakeover = false;
+
+        if (row.IsLeasedByOtherDevice)
+        {
+            string holderDetails = AiToolSyncClient.FormatLeaseHolderDetails(row.Model.ActiveLease);
+            bool ok = ConfirmRisk(
+                "⚠ 同账号多机并发风险警告",
+                $"Codex 账号「{row.DisplayName}」（{row.Email}）当前正被其他设备占用：\n\n{holderDetails}\n\n多台电脑并发使用同一账号容易导致 refresh_token 互踩或风控限制。\n\n请确认对方设备已关闭 Codex 或已切走。是否仍要强制接管？");
+            if (!ok)
+            {
+                Toast?.Invoke("已取消切换，避免多机并发风控");
+                return;
+            }
+            forceTakeover = true;
+        }
+
         IsLoading = true;
         StatusBannerText = $"正在向 AI-Tool 申请 {row.DisplayName} 的最新凭据租约…";
         try
@@ -331,8 +362,42 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
                 try { AppServices.CodexUsageCollector?.CollectNewEvents(); } catch { }
             });
 
-            var lease = await AppServices.AiToolSyncClient.LeaseCodexCredentialAsync(
-                sync.BaseUrl, token, sync.ClientId, row.Id, forceRefresh: false);
+            SyncCodexLeaseDto lease;
+            try
+            {
+                lease = await AppServices.AiToolSyncClient.LeaseCodexCredentialAsync(
+                    sync.BaseUrl, token, sync.ClientId, row.Id,
+                    forceRefresh: false,
+                    deviceId: deviceId,
+                    deviceName: deviceName,
+                    forceTakeover: forceTakeover);
+            }
+            catch (AiToolSyncException conflictEx) when (string.Equals(conflictEx.ErrorCode, "lease_conflict", StringComparison.OrdinalIgnoreCase))
+            {
+                string holderInfo = conflictEx.ConflictHolder is not null
+                    ? AiToolSyncClient.FormatLeaseHolderDetails(conflictEx.ConflictHolder)
+                    : conflictEx.Message;
+                bool takeover = ConfirmRisk(
+                    "⚠ 同账号多机并发风险警告",
+                    $"AI-Tool 服务端检测到 Codex 账号「{row.DisplayName}」（{row.Email}）正在被其他设备占用：\n\n{holderInfo}\n\n请确认对方设备已退出客户端或已切走。是否强制接管该账号？");
+                if (!takeover)
+                {
+                    Toast?.Invoke("已取消接管，避免多机同时使用同一账号");
+                    try
+                    {
+                        var latest = await AppServices.AiToolSyncClient.ListCodexAccountsAsync(sync.BaseUrl, token, sync.ClientId);
+                        RebuildRows(latest);
+                    }
+                    catch { }
+                    return;
+                }
+                lease = await AppServices.AiToolSyncClient.LeaseCodexCredentialAsync(
+                    sync.BaseUrl, token, sync.ClientId, row.Id,
+                    forceRefresh: false,
+                    deviceId: deviceId,
+                    deviceName: deviceName,
+                    forceTakeover: true);
+            }
 
             var result = await AppServices.CodexSwitcher.ApplyLeaseAsync(
                 lease,
@@ -351,6 +416,22 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
             bool codexProxyOn = AppServices.Config?.Proxy?.Targets?.ProxyCodexDesktop == true
                 || AppServices.Config?.Proxy?.Targets?.ProxyCodexCli == true;
             AppServices.SaveConfigInBackground();
+
+            foreach (var other in Accounts)
+            {
+                if (!string.Equals(other.Id, row.Id, StringComparison.OrdinalIgnoreCase)
+                    && AiToolSyncClient.IsLeaseHeldByCurrentDevice(other.Model.ActiveLease, deviceId, sync.ClientId))
+                {
+                    other.Model.ActiveLease = null;
+                }
+            }
+            row.Model.ActiveLease = lease.ActiveLease ?? new SyncActiveLeaseDto
+            {
+                ClientId = sync.ClientId,
+                DeviceId = deviceId,
+                DeviceName = deviceName,
+                LeasedAt = DateTimeOffset.UtcNow.ToString("O"),
+            };
 
             // 重新标记当前激活卡片
             var models = Accounts.Select(a => a.Model).ToList();
@@ -538,11 +619,14 @@ public partial class CodexAccountsViewModel : ObservableObject, IDisposable
 
     private void RebuildRows(List<SyncCodexAccountDto> list)
     {
-        string? activeId = AppServices.Config?.AiToolSync?.CurrentCodexAccountId;
+        var sync = AppServices.Config?.AiToolSync;
+        string? activeId = sync?.CurrentCodexAccountId;
         var rows = list.Select(item =>
             new CodexAccountRowVm(
                 item,
-                !string.IsNullOrWhiteSpace(activeId) && string.Equals(item.Id, activeId, StringComparison.OrdinalIgnoreCase)))
+                !string.IsNullOrWhiteSpace(activeId) && string.Equals(item.Id, activeId, StringComparison.OrdinalIgnoreCase),
+                sync?.DeviceId,
+                sync?.ClientId))
             .ToList();
         Accounts = new ObservableCollection<CodexAccountRowVm>(rows);
         ApplyFilter();

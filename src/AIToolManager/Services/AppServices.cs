@@ -89,6 +89,8 @@ public static class AppServices
     {
         AppPaths.EnsureAll();
         AppLog.Initialize(AppPaths.LogsDirectory);
+        if (!string.IsNullOrWhiteSpace(AppPaths.LastMigratedFromDirectory))
+            AppLog.Info($"[migration] 已自动从旧目录 {AppPaths.LastMigratedFromDirectory} 无损迁移 {AppPaths.LastMigratedFileCount} 个文件到 {AppPaths.DataDirectory}（旧目录已保留备份）");
         AioInterop.EnsureNativeSearchPath();
 
         ConfigStore = new ConfigStore(AppPaths.DataDirectory);
@@ -99,6 +101,11 @@ public static class AppServices
         Config.QuotaWarmup.EnsureNormalized();
         Config.ToolUpdates ??= new ToolUpdatesConfig();
         Config.ToolUpdates.EnsureNormalized();
+        Config.AutoSwitch ??= new AutoSwitchConfig();
+        Config.AutoSwitch.EnsureNormalized();
+        Config.AiToolSync ??= new AiToolSyncConfig();
+        bool generatedDeviceId = string.IsNullOrWhiteSpace(Config.AiToolSync.DeviceId);
+        Config.AiToolSync.EnsureDeviceId();
         int retentionDays = Config.General.EffectiveDataRetentionDays;
         AppLog.ApplyRetention(AppPaths.LogsDirectory, retentionDays);
 
@@ -189,6 +196,9 @@ public static class AppServices
             && Proxy.ActiveRelayPort is > 0
                 ? Proxy.ActiveRelayPort
                 : null;
+
+        if (generatedDeviceId)
+            SaveConfigInBackground();
     }
 
     private static void InitializeEnhancement()

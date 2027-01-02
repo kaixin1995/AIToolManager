@@ -1,20 +1,36 @@
 namespace Core.Common.Utils;
 
 /// <summary>
-/// 应用路径解析：默认 %APPDATA%\AIToolManager，
-/// 支持便携模式（exe 同目录存在 portable.flag 时使用 .\data），并在首次升级启动时从旧目录
-/// %APPDATA%\AntigravityAccountManager 无损平滑迁移账号、配置、指纹与日志。
+/// 应用路径解析：默认使用程序根目录下的 <c>.\data</c>（开箱即便携，配置/账号/日志/统计全部随程序保存）；
+/// 仅当程序目录只读不可写时自动回退至 <c>%APPDATA%\AIToolManager</c>。
+/// 首次启动时自动按优先级从旧版 <c>%APPDATA%\AIToolManager</c> 或更早的
+/// <c>%APPDATA%\AntigravityAccountManager</c> 无损平滑迁移数据（保留旧目录作为备份）。
 /// </summary>
 public static class AppPaths
 {
     public const string AppFolderName = "AIToolManager";
     public const string LegacyAppFolderName = "AntigravityAccountManager";
     private const string LegacyMigrationMarker = ".migrated-from-legacy";
+    private const string WriteProbePrefix = ".write-probe-";
 
+    private static readonly object ResolutionGate = new();
     private static string? _override;
+    private static string? _cachedBaseDir;
+    private static string? _cachedDataDir;
+    private static bool _cachedIsPortable;
 
-    public static void OverrideDataDirectory(string path) => _override = path;
+    public static void OverrideDataDirectory(string? path)
+    {
+        lock (ResolutionGate)
+        {
+            _override = string.IsNullOrEmpty(path) ? null : path;
+            _cachedBaseDir = null;
+            _cachedDataDir = null;
+            _cachedIsPortable = false;
+        }
+    }
 
+    /// <summary>早期旧版目录：<c>%APPDATA%\AntigravityAccountManager</c>（保留属性以兼容历史调用）。</summary>
     public static string LegacyDataDirectory
     {
         get
@@ -24,16 +40,95 @@ public static class AppPaths
         }
     }
 
+    /// <summary>上一代默认目录：<c>%APPDATA%\AIToolManager</c>。</summary>
+    public static string LegacyAppDataDirectory
+    {
+        get
+        {
+            var appdata = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return Path.Combine(appdata, AppFolderName);
+        }
+    }
+
+    /// <summary>程序根目录下的默认数据目录：<c>&lt;ExeDir&gt;\data</c>。</summary>
+    public static string PortableDataDirectory => Path.Combine(AppBaseDirectory, "data");
+
+    /// <summary>按新到旧排列的自动迁移候选旧目录。</summary>
+    public static IReadOnlyList<string> LegacyCandidateDirectories => new[]
+    {
+        LegacyAppDataDirectory,
+        LegacyDataDirectory,
+    };
+
+    /// <summary>当前进程是否正在使用程序根目录下的 <c>.\data</c>（而非回退的 AppData 目录）。</summary>
+    public static bool IsUsingPortableDataDirectory
+    {
+        get
+        {
+            lock (ResolutionGate)
+            {
+                if (!string.IsNullOrEmpty(_override)) return false;
+            }
+            _ = DataDirectory;
+            lock (ResolutionGate) return _cachedIsPortable;
+        }
+    }
+
+    /// <summary>本次启动自动/手动迁移的数据来源目录（未发生迁移时为 null）。</summary>
+    public static string? LastMigratedFromDirectory { get; private set; }
+
+    /// <summary>本次启动自动/手动迁移的文件数量。</summary>
+    public static int LastMigratedFileCount { get; private set; }
+
     public static string DataDirectory
     {
         get
         {
-            if (!string.IsNullOrEmpty(_override)) return _override;
-            var portableFlag = Path.Combine(AppBaseDirectory, "portable.flag");
-            if (File.Exists(portableFlag))
-                return Path.Combine(AppBaseDirectory, "data");
-            var appdata = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            return Path.Combine(appdata, AppFolderName);
+            lock (ResolutionGate)
+            {
+                if (!string.IsNullOrEmpty(_override)) return _override;
+
+                string baseDir = AppBaseDirectory;
+                if (_cachedDataDir is not null && string.Equals(_cachedBaseDir, baseDir, StringComparison.OrdinalIgnoreCase))
+                    return _cachedDataDir;
+
+                var (resolved, isPortable) = ResolveDefaultDataDirectory(baseDir, LegacyAppDataDirectory);
+                _cachedBaseDir = baseDir;
+                _cachedDataDir = resolved;
+                _cachedIsPortable = isPortable;
+                return resolved;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 解析默认数据目录：优先 <c>&lt;appBaseDir&gt;\data</c>；若目录不可写（例如只读介质或受限 ACL），
+    /// 自动回退至 <paramref name="fallbackAppDataDir"/>。
+    /// </summary>
+    public static (string DataDirectory, bool IsPortable) ResolveDefaultDataDirectory(string appBaseDir, string fallbackAppDataDir)
+    {
+        if (!string.IsNullOrWhiteSpace(appBaseDir))
+        {
+            string primary = Path.Combine(appBaseDir, "data");
+            if (IsDirectoryWritable(primary))
+                return (primary, true);
+        }
+        return (fallbackAppDataDir, false);
+    }
+
+    private static bool IsDirectoryWritable(string dir)
+    {
+        try
+        {
+            Directory.CreateDirectory(dir);
+            string probe = Path.Combine(dir, $"{WriteProbePrefix}{Guid.NewGuid():N}.tmp");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -67,7 +162,7 @@ public static class AppPaths
         }
     }
 
-    /// <summary>应用基目录（用于 portable.flag、便携数据与自身绕过规则）。</summary>
+    /// <summary>应用基目录（默认数据目录 <c>.\data</c>、portable.flag 与自身绕过规则均以此为基准）。</summary>
     public static string AppBaseDirectory => ExecutableDirectory;
 
     /// <summary>
@@ -108,28 +203,71 @@ public static class AppPaths
 
     public static void EnsureAll()
     {
-        // 仅在非测试覆写且非便携模式下执行一次从旧数据目录的无损平滑迁移
-        if (string.IsNullOrEmpty(_override) && !File.Exists(Path.Combine(AppBaseDirectory, "portable.flag")))
+        // 仅在非测试覆写时执行多代旧数据目录的无损平滑迁移（目标若已回退到 %APPDATA%\AIToolManager 会自动跳过同目录）
+        bool hasOverride;
+        lock (ResolutionGate) hasOverride = !string.IsNullOrEmpty(_override);
+        if (!hasOverride)
         {
-            TryMigrateLegacyDataDirectory(LegacyDataDirectory, DataDirectory);
+            string target = DataDirectory;
+            TryMigrateFromLegacyDirectories(LegacyCandidateDirectories, target);
         }
         Directory.CreateDirectory(DataDirectory);
         Directory.CreateDirectory(AccountsDirectory);
         Directory.CreateDirectory(LogsDirectory);
     }
 
+    /// <summary>判断目录是否包含有效用户数据（避免将空目录误判为旧版数据源）。</summary>
+    public static bool HasValidUserData(string? dir)
+    {
+        if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return false;
+        try
+        {
+            if (File.Exists(Path.Combine(dir, "config.json"))) return true;
+            if (File.Exists(Path.Combine(dir, "accounts.json"))) return true;
+            if (File.Exists(Path.Combine(dir, "device_original.json"))) return true;
+            if (File.Exists(Path.Combine(dir, "enhancement", "settings.json"))) return true;
+
+            string accountsDir = Path.Combine(dir, "accounts");
+            if (Directory.Exists(accountsDir) && Directory.EnumerateFiles(accountsDir).Any())
+                return true;
+        }
+        catch { /* 忽略权限异常 */ }
+        return false;
+    }
+
+    /// <summary>查找首个与当前数据目录不同且包含有效用户数据的旧版目录。</summary>
+    public static string? FindBestLegacyDataDirectory(
+        IEnumerable<string>? candidates = null,
+        string? currentDataDir = null)
+    {
+        string targetNorm = NormalizeDir(currentDataDir ?? DataDirectory);
+        foreach (var candidate in candidates ?? LegacyCandidateDirectories)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            if (string.Equals(NormalizeDir(candidate), targetNorm, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (HasValidUserData(candidate))
+                return candidate;
+        }
+        return null;
+    }
+
     /// <summary>
-    /// 首次从 AntigravityAccountManager 升级至 AIToolManager 时，将旧目录中的配置、DPAPI 令牌、本地账号、
-    /// 设备指纹基线、切号时间线、用量游标与增强数据无损复制到新目录（绝不删除旧目录，保留天然备份）。
+    /// 首次从旧版目录升级迁移至新目录（保留方法签名以兼容历史调用与单测）。
     /// </summary>
     public static bool TryMigrateLegacyDataDirectory(string legacyDir, string targetDir)
+        => TryMigrateFromLegacyDirectories(new[] { legacyDir }, targetDir);
+
+    /// <summary>
+    /// 首次启动时按优先级从候选旧目录（默认 <c>%APPDATA%\AIToolManager</c> → <c>%APPDATA%\AntigravityAccountManager</c>）
+    /// 将配置、DPAPI 令牌、本地账号、设备指纹基线、切号时间线、用量游标与增强数据无损复制到目标目录
+    /// （跳过临时 <c>warmup-profiles</c>，绝不删除旧目录）。
+    /// </summary>
+    public static bool TryMigrateFromLegacyDirectories(IEnumerable<string> legacyCandidates, string targetDir)
     {
         try
         {
-            if (string.IsNullOrWhiteSpace(legacyDir) || string.IsNullOrWhiteSpace(targetDir)) return false;
-            if (string.Equals(Path.GetFullPath(legacyDir).TrimEnd('\\'), Path.GetFullPath(targetDir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
-                return false;
-            if (!Directory.Exists(legacyDir)) return false;
+            if (string.IsNullOrWhiteSpace(targetDir)) return false;
 
             string markerPath = Path.Combine(targetDir, LegacyMigrationMarker);
             if (File.Exists(markerPath)) return false;
@@ -139,15 +277,14 @@ public static class AppPaths
                 || File.Exists(Path.Combine(targetDir, "accounts.json")))
                 return false;
 
-            // 仅当旧目录确实包含有效用户数据时才迁移
-            if (!File.Exists(Path.Combine(legacyDir, "config.json"))
-                && !File.Exists(Path.Combine(legacyDir, "accounts.json"))
-                && !Directory.Exists(Path.Combine(legacyDir, "accounts")))
-                return false;
+            string? sourceDir = FindBestLegacyDataDirectory(legacyCandidates, targetDir);
+            if (sourceDir is null) return false;
 
             Directory.CreateDirectory(targetDir);
-            CopyDirectoryRecursiveNoOverwrite(legacyDir, targetDir);
-            File.WriteAllText(markerPath, DateTimeOffset.UtcNow.ToString("O"));
+            int copied = CopyDirectoryRecursive(sourceDir, targetDir, overwrite: false, backupBeforeOverwrite: false, isRoot: true);
+            File.WriteAllText(markerPath, $"{DateTimeOffset.UtcNow:O}\nfrom={sourceDir}\nfiles={copied}");
+            LastMigratedFromDirectory = sourceDir;
+            LastMigratedFileCount = copied;
             return true;
         }
         catch
@@ -156,20 +293,76 @@ public static class AppPaths
         }
     }
 
-    private static void CopyDirectoryRecursiveNoOverwrite(string sourceDir, string destDir)
+    /// <summary>
+    /// 手动触发从旧目录重新迁移数据：覆盖前自动为目标目录已有文件保存 <c>.pre-migrate.bak</c> 备份，
+    /// 绝不删除旧目录，跳过临时 <c>warmup-profiles</c> 目录与被占用日志。
+    /// </summary>
+    public static (bool Success, int CopiedFiles, string Message) ForceMigrateFromLegacyDirectory(string legacyDir, string targetDir)
     {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(legacyDir) || string.IsNullOrWhiteSpace(targetDir))
+                return (false, 0, "目录路径为空");
+            if (string.Equals(NormalizeDir(legacyDir), NormalizeDir(targetDir), StringComparison.OrdinalIgnoreCase))
+                return (false, 0, "源目录与当前数据目录相同，无需迁移");
+            if (!HasValidUserData(legacyDir))
+                return (false, 0, $"旧目录中未检测到有效数据：{legacyDir}");
+
+            Directory.CreateDirectory(targetDir);
+            int copied = CopyDirectoryRecursive(legacyDir, targetDir, overwrite: true, backupBeforeOverwrite: true, isRoot: true);
+            string markerPath = Path.Combine(targetDir, LegacyMigrationMarker);
+            File.WriteAllText(markerPath, $"{DateTimeOffset.UtcNow:O}\nfrom={legacyDir}\nfiles={copied}\nmanual=true");
+            LastMigratedFromDirectory = legacyDir;
+            LastMigratedFileCount = copied;
+            return (true, copied, $"已从旧目录迁移 {copied} 个文件到 {targetDir}（原有文件已备份为 .pre-migrate.bak）");
+        }
+        catch (Exception ex)
+        {
+            return (false, 0, $"迁移失败：{ex.Message}");
+        }
+    }
+
+    private static string NormalizeDir(string path)
+        => Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+    private static int CopyDirectoryRecursive(
+        string sourceDir,
+        string destDir,
+        bool overwrite,
+        bool backupBeforeOverwrite,
+        bool isRoot)
+    {
+        int copied = 0;
         Directory.CreateDirectory(destDir);
         foreach (string file in Directory.EnumerateFiles(sourceDir))
         {
             string name = Path.GetFileName(file);
+            if (string.Equals(name, LegacyMigrationMarker, StringComparison.OrdinalIgnoreCase)) continue;
+            if (name.StartsWith(WriteProbePrefix, StringComparison.OrdinalIgnoreCase)) continue;
+
             string dest = Path.Combine(destDir, name);
-            if (File.Exists(dest)) continue;
-            try { File.Copy(file, dest, overwrite: false); } catch { /* 跳过被占用日志等临时文件 */ }
+            if (!overwrite && File.Exists(dest)) continue;
+            try
+            {
+                if (overwrite && backupBeforeOverwrite && File.Exists(dest) && !name.EndsWith(".pre-migrate.bak", StringComparison.OrdinalIgnoreCase))
+                {
+                    try { File.Copy(dest, dest + ".pre-migrate.bak", overwrite: true); } catch { }
+                }
+                File.Copy(file, dest, overwrite: overwrite);
+                copied++;
+            }
+            catch
+            {
+                /* 跳过被占用日志等临时文件 */
+            }
         }
         foreach (string subDir in Directory.EnumerateDirectories(sourceDir))
         {
             string name = Path.GetFileName(subDir);
-            CopyDirectoryRecursiveNoOverwrite(subDir, Path.Combine(destDir, name));
+            if (isRoot && string.Equals(name, "warmup-profiles", StringComparison.OrdinalIgnoreCase))
+                continue;
+            copied += CopyDirectoryRecursive(subDir, Path.Combine(destDir, name), overwrite, backupBeforeOverwrite, isRoot: false);
         }
+        return copied;
     }
 }

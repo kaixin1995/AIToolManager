@@ -14,6 +14,7 @@ using AIToolManager.App.ViewModels;
 using AIToolManager.App.Views;
 using Core.Accounts.AiToolSync;
 using Core.Common.Config;
+using Core.Common.Tools;
 using Xunit;
 using ZstdSharp;
 using MainWindow = AIToolManager.App.MainWindow;
@@ -440,6 +441,10 @@ public class AiToolSyncAppTests
                 main.Settings.AiToolBaseUrl = "https://aitool.example.com:5029";
                 main.Settings.AiToolStoredTokenMask = "已加密保存（atsync_aabb…90），留空保持不变";
                 main.Settings.AiToolSyncStatusText = "✓ 连接成功 · 客户端「Desktop-Workstation-Win11」· 权限：codex:read, codex:lease, codex:report, codex:usage";
+                main.Settings.DataStorageModeLabel = "程序根目录 data";
+                main.Settings.DataMigrationNotice = "本次启动已自动从旧目录无损迁移 18 个文件（旧目录保留作备份）";
+                main.Settings.HasLegacyDataDirectory = true;
+                main.Settings.LegacyDataDirectoryHint = "检测到旧版数据目录：C:\\Users\\demo\\AppData\\Roaming\\AIToolManager（自动迁移仅在 data 目录为空时执行；如需重新导入可点击右侧按钮，导入前自动备份当前文件）";
 
                 // 准备包含真实长中文倒计时文案的多态 Codex 账号卡片（复现并严防挤字截断）
                 var sampleCodexRows = new List<CodexAccountRowVm>
@@ -505,6 +510,17 @@ public class AiToolSyncAppTests
                         Id = "g3", DisplayName = "AGY-封禁隔离", Email = "agy-banned@example.com",
                         SubscriptionTier = "free", IsEnabled = false, DisabledByUpstream = true, HasDeviceProfile = true, DeviceProfileFingerprint = "deadbeef",
                     }, isCurrent: false),
+                    new(new SyncGoogleAccountDto
+                    {
+                        Id = "g4", DisplayName = "AGY-他机占用", Email = "agy-other@example.com",
+                        SubscriptionTier = "pro", IsEnabled = false, HasDeviceProfile = true, DeviceProfileFingerprint = "cafebabe",
+                        ActiveLease = new SyncActiveLeaseDto { DeviceId = "other-pc-id", DeviceName = "OFFICE-LAPTOP", ClientId = "c-other", RemoteIp = "203.0.113.5", LeasedAt = "2027-01-02T09:00:00Z" },
+                    }, isCurrent: false, localDeviceId: "local-pc-id", localClientId: "c-local"),
+                    new(new SyncGoogleAccountDto
+                    {
+                        Id = "g5", DisplayName = "AGY-空闲可用", Email = "agy-idle@example.com",
+                        SubscriptionTier = "pro", IsEnabled = false, HasDeviceProfile = true, DeviceProfileFingerprint = "1234abcd",
+                    }, isCurrent: false, localDeviceId: "local-pc-id", localClientId: "c-local"),
                 };
 
                 string? previewDir = Environment.GetEnvironmentVariable("AGM_RENDER_PREVIEW_DIR");
@@ -663,6 +679,8 @@ public class AiToolSyncAppTests
                         var gTexts = gBlocks.Select(TextOf).ToList();
                         Assert.Contains("桌面独占", gTexts);
                         Assert.Contains("代理池运行中", gTexts);
+                        Assert.Contains("空闲 · 代理已停", gTexts);
+                        Assert.Contains(gTexts, t => t.StartsWith("他机使用中", StringComparison.Ordinal));
                         Assert.Contains("独立指纹 #11112222", gTexts);
                         Assert.Contains("上游封禁", gTexts);
                         Assert.DoesNotContain("同步指纹", gTexts);
@@ -761,6 +779,364 @@ public class AiToolSyncAppTests
                 window.Close();
             }
         });
+    }
+
+    [Fact]
+    public void Tool_row_vm_hides_duplicate_uninstalled_source_and_highlights_appropriately()
+    {
+        var desktopDef = AiToolCatalog.All.First(d => d.Id == "antigravity-desktop");
+        var codexCliDef = AiToolCatalog.All.First(d => d.Id == "codex-cli");
+        var selfDef = AiToolCatalog.All.First(d => d.Id == "aitoolmanager-self");
+        var now = DateTimeOffset.UtcNow;
+
+        var uninstalled = new AiToolRowVm(new AiToolStatusSnapshot(
+            desktopDef.Id, desktopDef, false, null, null, "2.43.1", "2026-12-24",
+            desktopDef.ChangelogUrl, desktopDef.OfficialDownloadUrl, false, "未安装", null, now));
+        Assert.Equal("", uninstalled.InstallSourceLabel);
+        Assert.True(uninstalled.IsPrimaryHighlight);
+        Assert.Equal("下载安装", uninstalled.PrimaryActionLabel);
+
+        var updatable = new AiToolRowVm(new AiToolStatusSnapshot(
+            codexCliDef.Id, codexCliDef, true, @"C:\Users\demo\AppData\Roaming\npm\codex.cmd", "0.172.0", "0.180.0", null,
+            codexCliDef.ChangelogUrl, codexCliDef.OfficialDownloadUrl, true, "npm", null, now));
+        Assert.Equal("npm", updatable.InstallSourceLabel);
+        Assert.True(updatable.IsPrimaryHighlight);
+        Assert.Equal("升级", updatable.PrimaryActionLabel);
+
+        var current = new AiToolRowVm(new AiToolStatusSnapshot(
+            selfDef.Id, selfDef, true, @"C:\Apps\AIToolManager.exe", "1.0.0.21", "1.0.0.21", null,
+            selfDef.ChangelogUrl, selfDef.OfficialDownloadUrl, false, "当前程序", null, now));
+        Assert.Equal("当前程序", current.InstallSourceLabel);
+        Assert.False(current.IsPrimaryHighlight);
+        Assert.Equal("发布页", current.PrimaryActionLabel);
+    }
+
+    [Fact]
+    public void Button_templates_and_settings_tool_rows_avoid_light_theme_hover_bugs_and_duplicate_labels()
+    {
+        _ = Host;
+        AppTestHost.RunOnUi(() =>
+        {
+            AIToolManager.App.App.ApplyThemeResource("Light");
+            var window = new MainWindow();
+            typeof(MainWindow).GetField("_runtimeInitialized", AppTestHost.Private)!.SetValue(window, true);
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            window.Left = -20000;
+            window.Top = -20000;
+            window.ShowInTaskbar = false;
+            window.ShowActivated = false;
+            window.Show();
+            try
+            {
+                // 1. 验证 Controls.xaml 中各语义按钮模板互不串色（BtnDanger / BtnSuccessSoftCompact 绝不引用 Brush.PrimaryHover）
+                var btnPrimary = (Style)Application.Current.FindResource("BtnPrimary");
+                var btnPrimaryCompact = (Style)Application.Current.FindResource("BtnPrimaryCompact");
+                var btnSecondary = (Style)Application.Current.FindResource("BtnSecondary");
+                var btnCompact = (Style)Application.Current.FindResource("BtnCompact");
+                var btnDanger = (Style)Application.Current.FindResource("BtnDanger");
+                var btnSuccessSoftCompact = (Style)Application.Current.FindResource("BtnSuccessSoftCompact");
+
+                var primaryTemplate = GetTemplate(btnPrimary);
+                var secondaryTemplate = GetTemplate(btnSecondary);
+                var dangerTemplate = GetTemplate(btnDanger);
+                var successTemplate = GetTemplate(btnSuccessSoftCompact);
+
+                Assert.Same(primaryTemplate, GetTemplate(btnPrimaryCompact));
+                Assert.Same(secondaryTemplate, GetTemplate(btnCompact));
+                Assert.NotSame(primaryTemplate, dangerTemplate);
+                Assert.NotSame(primaryTemplate, successTemplate);
+                Assert.NotSame(secondaryTemplate, successTemplate);
+
+                Assert.True(TemplateHasMouseOverBrush(dangerTemplate, "Brush.ErrorHover"),
+                    "BtnDanger 的 IsMouseOver 触发器必须使用 Brush.ErrorHover");
+                Assert.False(TemplateHasMouseOverBrush(dangerTemplate, "Brush.PrimaryHover"),
+                    "BtnDanger 绝不能继承 Brush.PrimaryHover");
+                Assert.True(TemplateHasMouseOverBrush(successTemplate, "Brush.SuccessSoftHover"),
+                    "BtnSuccessSoftCompact 的 IsMouseOver 触发器必须使用 Brush.SuccessSoftHover");
+                Assert.False(TemplateHasMouseOverBrush(successTemplate, "Brush.PrimaryHover"),
+                    "BtnSuccessSoftCompact 绝不能继承 Brush.PrimaryHover");
+
+                // 2. 渲染浅色模式 SettingsView 的工具列表，覆盖未安装、可升级、已最新三种行状态
+                var desktopDef = AiToolCatalog.All.First(d => d.Id == "antigravity-desktop");
+                var codexCliDef = AiToolCatalog.All.First(d => d.Id == "codex-cli");
+                var selfDef = AiToolCatalog.All.First(d => d.Id == "aitoolmanager-self");
+                var now = DateTimeOffset.UtcNow;
+
+                var main = (MainViewModel)window.DataContext;
+                main.Settings.ToolUpdates.ApplySnapshots(new[]
+                {
+                    new AiToolStatusSnapshot(
+                        desktopDef.Id, desktopDef, false, null, null, "2.43.1", "2026-12-24",
+                        desktopDef.ChangelogUrl, desktopDef.OfficialDownloadUrl, false, "未安装", null, now),
+                    new AiToolStatusSnapshot(
+                        codexCliDef.Id, codexCliDef, true, @"C:\Users\demo\AppData\Roaming\npm\codex.cmd", "0.172.0", "0.180.0", null,
+                        codexCliDef.ChangelogUrl, codexCliDef.OfficialDownloadUrl, true, "npm", null, now),
+                    new AiToolStatusSnapshot(
+                        selfDef.Id, selfDef, true, @"C:\Apps\AIToolManager.exe", "1.0.0.21", "1.0.0.21", null,
+                        selfDef.ChangelogUrl, selfDef.OfficialDownloadUrl, false, "当前程序", null, now),
+                });
+
+                main.Navigate("settings");
+                window.UpdateLayout();
+                var settingsView = (FrameworkElement)((ContentControl)window.FindName("ContentHost")).Content;
+                Assert.Equal(typeof(SettingsView), settingsView.GetType());
+
+                var visibleButtons = Descendants(settingsView).OfType<Button>().Where(b => b.IsVisible).ToList();
+                var installBtn = visibleButtons.Single(b => Equals(b.Content, "下载安装"));
+                var upgradeBtn = visibleButtons.Single(b => Equals(b.Content, "升级"));
+                var releaseBtn = visibleButtons.Single(b => Equals(b.Content, "发布页"));
+
+                Assert.Same(btnPrimaryCompact, installBtn.Style);
+                Assert.Same(primaryTemplate, installBtn.Template);
+                Assert.Same(btnPrimaryCompact, upgradeBtn.Style);
+                Assert.Same(primaryTemplate, upgradeBtn.Template);
+                Assert.Same(btnCompact, releaseBtn.Style);
+                Assert.Same(secondaryTemplate, releaseBtn.Template);
+
+                // 操作按钮本身及其直接操作区 StackPanel 不得挂载 RowTooltip，避免悬停按钮时弹出描述浮层遮挡按钮
+                foreach (var btn in new[] { installBtn, upgradeBtn, releaseBtn })
+                {
+                    Assert.Null(btn.ToolTip);
+                    if (VisualTreeHelper.GetParent(btn) is FrameworkElement parentPanel)
+                        Assert.Null(parentPanel.ToolTip);
+                }
+
+                // 未安装工具行（Antigravity Desktop）的可见文本中，"未安装" 仅允许在状态徽章和版本摘要各出现一次，绝不能再重复来源标签
+                var rowItemsControl = Descendants(settingsView).OfType<ItemsControl>()
+                    .Single(ic => ic.Items.OfType<AiToolRowVm>().Any(r => r.Id == "antigravity-desktop"));
+                var container = (DependencyObject)rowItemsControl.ItemContainerGenerator.ContainerFromIndex(0);
+                var rowVisibleTexts = Descendants(container).OfType<TextBlock>()
+                    .Where(t => t.IsVisible)
+                    .Select(TextOf)
+                    .ToList();
+                Assert.Single(rowVisibleTexts, t => t == "未安装");
+                Assert.Single(rowVisibleTexts, t => t.StartsWith("未安装 · 最新", StringComparison.Ordinal));
+                Assert.True(rowVisibleTexts.Count(t => t.Contains("未安装", StringComparison.Ordinal) && t != "未安装") == 1);
+            }
+            finally
+            {
+                AIToolManager.App.App.ApplyThemeResource("Dark");
+                window.PrepareForExit();
+                window.Close();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task Google_and_codex_multi_device_lease_badges_and_conflict_prompts_work_properly()
+    {
+        // 1. 验证 Antigravity 4 态隔离徽章不会再把所有停用代理账号误标为「桌面独占」
+        var idle = new GoogleAiToolAccountRowVm(
+            new SyncGoogleAccountDto { Id = "g-idle", DisplayName = "Idle", IsEnabled = false },
+            isCurrent: false, localDeviceId: "dev-local", localClientId: "cli-1");
+        Assert.Equal("muted", idle.IsolationKind);
+        Assert.Equal("空闲 · 代理已停", idle.IsolationBadgeText);
+
+        var current = new GoogleAiToolAccountRowVm(
+            new SyncGoogleAccountDto { Id = "g-cur", DisplayName = "Cur", IsEnabled = false },
+            isCurrent: true, localDeviceId: "dev-local", localClientId: "cli-1");
+        Assert.Equal("success", current.IsolationKind);
+        Assert.Equal("桌面独占", current.IsolationBadgeText);
+
+        var proxyActive = new GoogleAiToolAccountRowVm(
+            new SyncGoogleAccountDto { Id = "g-proxy", DisplayName = "Proxy", IsEnabled = true },
+            isCurrent: false, localDeviceId: "dev-local", localClientId: "cli-1");
+        Assert.Equal("warning", proxyActive.IsolationKind);
+        Assert.Equal("代理池运行中", proxyActive.IsolationBadgeText);
+
+        var otherDevice = new GoogleAiToolAccountRowVm(
+            new SyncGoogleAccountDto
+            {
+                Id = "g-other", DisplayName = "Other", IsEnabled = false,
+                ActiveLease = new SyncActiveLeaseDto { DeviceId = "dev-other", DeviceName = "PC-B", ClientId = "cli-1" },
+            },
+            isCurrent: false, localDeviceId: "dev-local", localClientId: "cli-1");
+        Assert.Equal("error", otherDevice.IsolationKind);
+        Assert.True(otherDevice.IsLeasedByOtherDevice);
+        Assert.Equal("他机使用中 · PC-B", otherDevice.IsolationBadgeText);
+
+        // 2. 验证切号前风控弹窗拦截：取消时绝不发起 /lease；代理池活跃且关闭桌面独占时也会弹窗拦截
+        _ = Host;
+        var origSync = SnapshotSyncConfig(AppServices.Config.AiToolSync);
+        try
+        {
+            AppServices.Config.AiToolSync = new AiToolSyncConfig
+            {
+                Enabled = true,
+                BaseUrl = "http://127.0.0.1:1",
+                ClientId = "cli-1",
+                DeviceId = "dev-local",
+                ProtectedSyncToken = SyncTokenProtector.Protect("atsync_testkey1.secretvalue123"),
+                ExclusiveDesktopGoogleLease = false,
+            };
+
+            var googleVm = AppTestHost.RunOnUi(() => new GoogleAiToolAccountsViewModel());
+            try
+            {
+                int promptCount = 0;
+                string lastTitle = "";
+                googleVm.ConfirmRiskySwitch = (title, _) => { promptCount++; lastTitle = title; return false; };
+
+                await googleVm.SwitchGoogleAccountAsync(otherDevice);
+                Assert.Equal(1, promptCount);
+                Assert.Contains("多机并发风险警告", lastTitle);
+
+                await googleVm.SwitchGoogleAccountAsync(proxyActive);
+                Assert.Equal(2, promptCount);
+                Assert.Contains("代理池并发风险警告", lastTitle);
+            }
+            finally
+            {
+                googleVm.Dispose();
+            }
+
+            var codexOther = new CodexAccountRowVm(
+                new SyncCodexAccountDto
+                {
+                    Id = "c-other", DisplayName = "CodexOther", IsEnabled = true,
+                    ActiveLease = new SyncActiveLeaseDto { DeviceId = "dev-other", DeviceName = "PC-B", ClientId = "cli-1" },
+                },
+                isCurrent: false, localDeviceId: "dev-local", localClientId: "cli-1");
+            Assert.True(codexOther.IsLeasedByOtherDevice);
+            Assert.Equal("他机使用中 · PC-B", codexOther.OtherDeviceLeaseBadgeText);
+
+            var codexVm = AppTestHost.RunOnUi(() => new CodexAccountsViewModel());
+            try
+            {
+                int codexPrompts = 0;
+                codexVm.ConfirmRiskySwitch = (_, _) => { codexPrompts++; return false; };
+                await codexVm.SwitchCodexAccountAsync(codexOther);
+                Assert.Equal(1, codexPrompts);
+            }
+            finally
+            {
+                codexVm.Dispose();
+            }
+        }
+        finally
+        {
+            AppServices.Config.AiToolSync = origSync;
+        }
+    }
+
+    [Fact]
+    public async Task Dashboard_in_ai_tool_mode_displays_live_cloud_quotas_not_stale_local_store()
+    {
+        _ = Host;
+        var origSync = SnapshotSyncConfig(AppServices.Config.AiToolSync);
+        var origAccounts = AppServices.AccountStore.ListAll().ToList();
+        try
+        {
+            // 写入一份陈旧本地配额（1% / 53%），复现截图中首页错显旧配额的 bug
+            var stale = new Core.Accounts.Models.Account
+            {
+                Id = "local-stale-3",
+                Email = "live3@example.com",
+                Name = "StaleName",
+                SubscriptionTier = "PRO",
+                QuotaGroups =
+                [
+                    new Core.Accounts.Models.QuotaGroup
+                    {
+                        DisplayName = "Gemini Models",
+                        Buckets =
+                        [
+                            new Core.Accounts.Models.QuotaBucket { BucketId = "gemini-5h", Window = "5h", RemainingFraction = 0.01 },
+                            new Core.Accounts.Models.QuotaBucket { BucketId = "gemini-weekly", Window = "weekly", RemainingFraction = 0.53 },
+                        ],
+                    },
+                ],
+            };
+            AppServices.AccountStore.Save(stale);
+
+            AppServices.Config.AiToolSync = new AiToolSyncConfig
+            {
+                Enabled = true,
+                BaseUrl = "http://127.0.0.1:1",
+                ClientId = "cli-live",
+                DeviceId = "dev-live",
+                CurrentGoogleAiToolAccountId = "cloud-3",
+                CurrentGoogleEmail = "live3@example.com",
+            };
+
+            var cloudList = new List<SyncGoogleAccountDto>
+            {
+                MakeLiveGoogle("cloud-1", "GeminiPro1", "live1@example.com", 0, 0),
+                MakeLiveGoogle("cloud-2", "GeminiPro2", "live2@example.com", 83, 21),
+                MakeLiveGoogle("cloud-3", "GeminiPro3", "live3@example.com", 0, 0),
+                MakeLiveGoogle("cloud-4", "GeminiPro4", "live4@example.com", 38, 9),
+                MakeLiveGoogle("cloud-5", "GeminiPro5", "live5@example.com", 0, 0),
+            };
+
+            var dashVm = AppTestHost.RunOnUi(() => new DashboardViewModel());
+            try
+            {
+                dashVm.CloudGoogleAccountsProvider = () => cloudList;
+                await dashVm.RefreshAsync();
+
+                // 算力池均值应基于云端实时 5 个号（5H: (100+17+100+62+100)/5 = 75.8 ≈ 76；周: (100+79+100+91+100)/5 = 94）
+                Assert.InRange(dashVm.GeminiPool.FiveHourPct, 75.0, 76.5);
+                Assert.InRange(dashVm.GeminiPool.WeeklyPct, 93.5, 94.5);
+                Assert.NotNull(dashVm.CurrentAccountRow);
+                Assert.Equal(100, dashVm.CurrentAccountRow!.Gemini5hPct);
+                Assert.Equal(100, dashVm.CurrentAccountRow.GeminiWeeklyPct);
+                Assert.Equal("GeminiPro3", dashVm.CurrentAccountRow.DisplayName);
+            }
+            finally
+            {
+                dashVm.Dispose();
+            }
+        }
+        finally
+        {
+            AppServices.Config.AiToolSync = origSync;
+            try { AppServices.AccountStore.Delete("local-stale-3"); } catch { }
+            foreach (var a in origAccounts)
+            {
+                try { AppServices.AccountStore.Save(a); } catch { }
+            }
+        }
+    }
+
+    private static SyncGoogleAccountDto MakeLiveGoogle(string id, string name, string email, double g5Used, double gWkUsed) => new()
+    {
+        Id = id,
+        DisplayName = name,
+        Email = email,
+        SubscriptionTier = "pro",
+        IsEnabled = false,
+        Windows =
+        [
+            new SyncQuotaWindowDto { Id = "gemini-5h", UsedPercent = g5Used },
+            new SyncQuotaWindowDto { Id = "gemini-weekly", UsedPercent = gWkUsed },
+            new SyncQuotaWindowDto { Id = "claude-gpt-oss", UsedPercent = 0 },
+        ],
+    };
+
+    private static ControlTemplate GetTemplate(Style style)
+    {
+        for (Style? cur = style; cur is not null; cur = cur.BasedOn)
+        {
+            var setter = cur.Setters.OfType<Setter>().FirstOrDefault(s => s.Property == Control.TemplateProperty);
+            if (setter?.Value is ControlTemplate tpl)
+                return tpl;
+        }
+        throw new InvalidOperationException("Style has no ControlTemplate");
+    }
+
+    private static bool TemplateHasMouseOverBrush(ControlTemplate template, string resourceKey)
+    {
+        foreach (var trigger in template.Triggers.OfType<Trigger>())
+        {
+            if (trigger.Property != UIElement.IsMouseOverProperty || trigger.Value is not true) continue;
+            foreach (var setter in trigger.Setters.OfType<Setter>())
+            {
+                if (setter.Property != Border.BackgroundProperty && setter.Property != Border.BorderBrushProperty) continue;
+                if (setter.Value is DynamicResourceExtension dre && Equals(dre.ResourceKey, resourceKey))
+                    return true;
+            }
+        }
+        return false;
     }
 
     private static void SaveVisualPng(FrameworkElement visual, string filePath)

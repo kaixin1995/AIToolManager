@@ -1402,6 +1402,212 @@ public sealed class AiToolSyncTests : IDisposable
         File.WriteAllText(path, JsonSerializer.Serialize(doc));
     }
 
+    [Fact]
+    public async Task AiToolSyncClient_MultiDeviceLease_DetectsOtherDevice_Parses409Conflict_AndSendsTakeoverFields()
+    {
+        const string localDev = "dev-local-1111";
+        const string otherDev = "dev-other-2222";
+        const string sharedClient = "client-same";
+
+        // 即使复用同一 sync token（相同 ClientId），只要 DeviceId 不同就必须判定为他机占用
+        var otherLease = new SyncActiveLeaseDto
+        {
+            ClientId = sharedClient,
+            ClientName = "SyncToken-A",
+            DeviceId = otherDev,
+            DeviceName = "OFFICE-PC",
+            RemoteIp = "203.0.113.9",
+            LeasedAt = "2027-01-02T09:00:00Z",
+        };
+        Assert.True(AiToolSyncClient.IsLeaseHeldByOtherDevice(otherLease, localDev, sharedClient));
+        Assert.False(AiToolSyncClient.IsLeaseHeldByCurrentDevice(otherLease, localDev, sharedClient));
+
+        var selfLease = new SyncActiveLeaseDto
+        {
+            ClientId = sharedClient,
+            DeviceId = localDev,
+            DeviceName = "HOME-PC",
+        };
+        Assert.False(AiToolSyncClient.IsLeaseHeldByOtherDevice(selfLease, localDev, sharedClient));
+        Assert.True(AiToolSyncClient.IsLeaseHeldByCurrentDevice(selfLease, localDev, sharedClient));
+
+        // 若服务端未携带 DeviceId，则回退按 ClientId 判断
+        var clientOnlyOther = new SyncActiveLeaseDto { ClientId = "client-other", ClientName = "Laptop" };
+        Assert.True(AiToolSyncClient.IsLeaseHeldByOtherDevice(clientOnlyOther, localDev, sharedClient));
+        Assert.False(AiToolSyncClient.IsLeaseHeldByOtherDevice(null, localDev, sharedClient));
+
+        // 验证 409 lease_conflict 解析 ConflictHolder 与请求体携带 deviceId / deviceName / forceTakeover / leasePurpose
+        var capturedBodies = new List<string>();
+        bool firstCall = true;
+        using var handler = new StubHttpHandler(async (req, body) =>
+        {
+            await Task.CompletedTask;
+            capturedBodies.Add(Encoding.UTF8.GetString(body));
+            if (req.RequestUri!.AbsolutePath == "/sync/v1/google/accounts/g-1/lease")
+            {
+                if (firstCall)
+                {
+                    firstCall = false;
+                    return JsonResponse(HttpStatusCode.Conflict, """
+                        {
+                          "success": false,
+                          "errorCode": "lease_conflict",
+                          "message": "account leased by another device",
+                          "data": {
+                            "activeLease": {
+                              "clientId": "client-same",
+                              "deviceId": "dev-other-2222",
+                              "deviceName": "OFFICE-PC",
+                              "remoteIp": "203.0.113.9",
+                              "leasedAt": "2027-01-02T09:00:00Z"
+                            }
+                          }
+                        }
+                        """);
+                }
+                return JsonResponse(HttpStatusCode.OK, """
+                    {
+                      "success": true,
+                      "data": {
+                        "id": "g-1",
+                        "displayName": "AGY-1",
+                        "email": "agy1@example.com",
+                        "accessToken": "at-ok",
+                        "refreshToken": "rt-ok",
+                        "proxyEnabled": false,
+                        "proxyDisabledByLease": true,
+                        "activeLease": {
+                          "clientId": "client-same",
+                          "deviceId": "dev-local-1111",
+                          "deviceName": "HOME-PC"
+                        }
+                      }
+                    }
+                    """);
+            }
+            return JsonResponse(HttpStatusCode.NotFound, """{"success":false,"message":"unexpected"}""");
+        });
+
+        using var http = new HttpClient(handler);
+        var client = new AiToolSyncClient(() => http);
+
+        var ex = await Assert.ThrowsAsync<AiToolSyncException>(() =>
+            client.LeaseGoogleCredentialAsync(
+                "http://127.0.0.1:5029", "atsync_key001.secret999", sharedClient, "g-1",
+                exclusiveDesktop: true, deviceId: localDev, deviceName: "HOME-PC",
+                forceTakeover: false, leasePurpose: "desktop"));
+
+        Assert.Equal(409, ex.StatusCode);
+        Assert.Equal("lease_conflict", ex.ErrorCode);
+        Assert.NotNull(ex.ConflictHolder);
+        Assert.Equal("OFFICE-PC", ex.ConflictHolder!.DeviceName);
+        Assert.Contains("\"deviceId\":\"dev-local-1111\"", capturedBodies[0]);
+        Assert.Contains("\"leasePurpose\":\"desktop\"", capturedBodies[0]);
+        Assert.Contains("\"forceTakeover\":false", capturedBodies[0]);
+
+        var okLease = await client.LeaseGoogleCredentialAsync(
+            "http://127.0.0.1:5029", "atsync_key001.secret999", sharedClient, "g-1",
+            exclusiveDesktop: true, deviceId: localDev, deviceName: "HOME-PC",
+            forceTakeover: true, leasePurpose: "desktop");
+        Assert.Equal(localDev, okLease.ActiveLease?.DeviceId);
+        Assert.Contains("\"forceTakeover\":true", capturedBodies[1]);
+    }
+
+    [Fact]
+    public void SyncGoogleAccountProjector_ReplacesStaleLocalQuotasWithLiveAiToolWindows()
+    {
+        var staleLocal = new Account
+        {
+            Id = "local-1",
+            Email = "user3@example.com",
+            Name = "Local Stale",
+            SubscriptionTier = "PRO",
+            Priority = 5,
+            DeviceProfile = new DeviceProfile("m1", "mac1", "dev1", "sqm1"),
+            QuotaGroups =
+            [
+                new QuotaGroup
+                {
+                    DisplayName = "Gemini Models",
+                    Buckets =
+                    [
+                        new QuotaBucket { BucketId = "gemini-5h", Window = "5h", RemainingFraction = 0.01 },
+                        new QuotaBucket { BucketId = "gemini-weekly", Window = "weekly", RemainingFraction = 0.53 },
+                    ],
+                },
+            ],
+        };
+
+        var liveDto = new SyncGoogleAccountDto
+        {
+            Id = "cloud-3",
+            Email = "user3@example.com",
+            DisplayName = "GeminiPro3",
+            SubscriptionTier = "pro",
+            IsEnabled = false,
+            LastQuotaCheckedAt = "2027-01-02T09:20:00Z",
+            Windows =
+            [
+                new SyncQuotaWindowDto { Id = "gemini-5h", UsedPercent = 0, ResetAtUtc = "2027-01-02T12:51:00Z" },
+                new SyncQuotaWindowDto { Id = "gemini-weekly", UsedPercent = 0, ResetAtUtc = "2027-01-06T03:29:00Z" },
+                new SyncQuotaWindowDto { Id = "claude-gpt-oss", UsedPercent = 0, ResetAtUtc = "2027-01-02T12:51:00Z" },
+            ],
+        };
+
+        var projected = SyncGoogleAccountProjector.ToAccount(liveDto, staleLocal, useDtoId: true);
+        Assert.Equal("cloud-3", projected.Id);
+        Assert.Equal("GeminiPro3", projected.Name);
+        Assert.Equal("m1", projected.DeviceProfile?.MachineId);
+        Assert.Equal(5, projected.Priority);
+
+        var gemini = Assert.Single(projected.QuotaGroups, g => g.DisplayName == "Gemini Models");
+        Assert.Equal(100, gemini.Buckets.Single(b => b.Window == "5h").Percentage);
+        Assert.Equal(100, gemini.Buckets.Single(b => b.Window == "weekly").Percentage);
+    }
+
+    [Fact]
+    public void AutoSwitchPolicyEvaluator_TriggersOnLowQuota_RespectsCooldown_ExcludesOtherDeviceAndProxyPool()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var cfg = new AutoSwitchConfig
+        {
+            Enabled = true,
+            Gemini5hThresholdPct = 15,
+            GeminiWeeklyThresholdPct = 10,
+            MinTargetRemainingPct = 30,
+            CooldownMinutes = 10,
+            AllowTakeoverProxyPoolAccount = false,
+        };
+
+        // 未启用 / 冷却期内 / 无数据均不触发
+        Assert.False(AutoSwitchPolicyEvaluator.EvaluateTrigger(5, 50, new AutoSwitchConfig { Enabled = false }, null, now).ShouldSwitch);
+        Assert.False(AutoSwitchPolicyEvaluator.EvaluateTrigger(5, 50, cfg, now.AddMinutes(-3), now).ShouldSwitch);
+        Assert.False(AutoSwitchPolicyEvaluator.EvaluateTrigger(-1, -1, cfg, null, now).ShouldSwitch);
+        Assert.True(AutoSwitchPolicyEvaluator.EvaluateTrigger(15, 80, cfg, null, now).ShouldSwitch);
+        Assert.True(AutoSwitchPolicyEvaluator.EvaluateTrigger(60, 10, cfg, null, now).ShouldSwitch);
+
+        var candidates = new[]
+        {
+            new AutoSwitchCandidate("cur", "Current", "c@example.com", "PRO", true, false, false, true, 12, 70, 100),
+            new AutoSwitchCandidate("other-pc", "OtherPC", "o@example.com", "ULTRA", true, false, IsLeasedByOtherDevice: true, true, 100, 100, 100),
+            new AutoSwitchCandidate("proxy-on", "ProxyOn", "p@example.com", "PRO", true, IsProxyActiveInAiTool: true, false, true, 100, 100, 100),
+            new AutoSwitchCandidate("low", "Low", "l@example.com", "PRO", true, false, false, true, 25, 90, 100),
+            new AutoSwitchCandidate("safe-mid", "SafeMid", "m@example.com", "PRO", true, false, false, true, 62, 91, 100),
+            new AutoSwitchCandidate("safe-top", "SafeTop", "t@example.com", "PRO", true, false, false, true, 100, 100, 100),
+        };
+
+        // 默认严禁选中他机占用账号 & 代理池活跃账号
+        var ranked = AutoSwitchPolicyEvaluator.RankSafeCandidates("cur", candidates, 12, 70, cfg);
+        Assert.Equal(new[] { "safe-top", "safe-mid" }, ranked.Select(x => x.Id).ToArray());
+
+        // 即使允许接管代理池账号，也依然绝对禁止选中他机占用账号，且空闲账号仍排在代理池账号之前
+        cfg.AllowTakeoverProxyPoolAccount = true;
+        var rankedWithProxy = AutoSwitchPolicyEvaluator.RankSafeCandidates("cur", candidates, 12, 70, cfg);
+        Assert.DoesNotContain(rankedWithProxy, x => x.Id == "other-pc");
+        Assert.Equal("safe-top", rankedWithProxy[0].Id);
+        Assert.Equal("proxy-on", rankedWithProxy[1].Id);
+    }
+
     private static HttpResponseMessage JsonResponse(HttpStatusCode code, string json)
         => new(code) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
 

@@ -247,7 +247,7 @@ jobs:
             ''
             '### 快速使用'
             '1. 解压后双击 **`AIToolManager.exe`**，在 UAC 提示中允许管理员权限（仅用于 `netfilter2` 内核进程分流驱动）。'
-            '2. **便携模式**：在 `AIToolManager.exe` 同级目录新建空白文件 `portable.flag` 后启动，所有配置与账号数据将保存在同级 `data\` 目录。'
+            '2. **默认便携存储与自动迁移**：所有配置、账号、日志与统计默认保存在 `AIToolManager.exe` 同级 `data\` 目录（开箱即便携）；从旧版 `%APPDATA%\AIToolManager` 或 `AntigravityAccountManager` 升级时首次启动自动无损迁移并保留旧目录备份。'
             '3. **完全独立可用**：未配置 AI-Tool 服务端时，所有本地多账号管理、进程代理、多品牌快速启动与 Antigravity 增强均 100% 独立可用。'
             ''
             '### 校验和（SHA-256）'

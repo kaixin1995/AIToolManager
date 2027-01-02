@@ -6,6 +6,7 @@ namespace Core.Common.Tools;
 public enum AiToolCategory
 {
     CoreClient,
+    CompanionDesktop,
     CompanionCli,
     SelfApp,
 }
@@ -14,6 +15,10 @@ public enum AiToolInstallMethod
 {
     AntigravityDesktopDownloader,
     AgyCliInstallerOrUpdater,
+    CodexCliInstaller,
+    ClaudeCodeInstaller,
+    OpenCodeCliInstaller,
+    DeepSeekHarnessDesktopDownloader,
     NpmGlobalOrWinget,
     MsixStoreOrOfficial,
     GitHubSelfRelease,
@@ -30,7 +35,15 @@ public sealed record AiToolDefinition(
     string? AntigravityReleaseKey = null,
     string? CliCommandName = null,
     string OfficialDownloadUrl = "",
-    string ChangelogUrl = "");
+    string ChangelogUrl = "")
+{
+    public bool SupportsSilentCliUpgrade => InstallMethod is
+        AiToolInstallMethod.AgyCliInstallerOrUpdater
+        or AiToolInstallMethod.CodexCliInstaller
+        or AiToolInstallMethod.ClaudeCodeInstaller
+        or AiToolInstallMethod.OpenCodeCliInstaller
+        or AiToolInstallMethod.NpmGlobalOrWinget;
+}
 
 public sealed record AiToolStatusSnapshot(
     string Id,
@@ -204,10 +217,10 @@ public static class AiToolCatalog
             Id: "codex-cli",
             DisplayName: "Codex CLI",
             Category: AiToolCategory.CoreClient,
-            Description: "OpenAI Codex 官方终端 CLI（npm / winget）",
-            InstallMethod: AiToolInstallMethod.NpmGlobalOrWinget,
+            Description: "OpenAI Codex 官方终端 CLI（npm / GitHub 原生二进制，免 Node.js 也可安装）",
+            InstallMethod: AiToolInstallMethod.CodexCliInstaller,
             NpmPackageName: "@openai/codex",
-            WingetId: "OpenAI.Codex",
+            WingetId: null,
             CliCommandName: "codex",
             OfficialDownloadUrl: "https://github.com/openai/codex",
             ChangelogUrl: "https://github.com/openai/codex/releases"),
@@ -222,11 +235,31 @@ public static class AiToolCatalog
             ChangelogUrl: "https://openai.com/codex"),
 
         new AiToolDefinition(
+            Id: "deepseek-harness-desktop",
+            DisplayName: "DeepSeek Harness",
+            Category: AiToolCategory.CompanionDesktop,
+            Description: "DeepSeek 官方开源 Agent 桌面端（支持自动检测新版并下载官方安装包）",
+            InstallMethod: AiToolInstallMethod.DeepSeekHarnessDesktopDownloader,
+            OfficialDownloadUrl: "https://github.com/deepseek-ai/deepseek-harness/releases",
+            ChangelogUrl: "https://github.com/deepseek-ai/deepseek-harness/releases"),
+
+        new AiToolDefinition(
+            Id: "deepseek-harness-cli",
+            DisplayName: "DeepSeek Harness CLI (dsh)",
+            Category: AiToolCategory.CompanionCli,
+            Description: "DeepSeek Harness 命令行与本地 Web 运行时（@deepseek-ai/dsh）",
+            InstallMethod: AiToolInstallMethod.NpmGlobalOrWinget,
+            NpmPackageName: "@deepseek-ai/dsh",
+            CliCommandName: "dsh",
+            OfficialDownloadUrl: "https://github.com/deepseek-ai/deepseek-harness",
+            ChangelogUrl: "https://github.com/deepseek-ai/deepseek-harness/releases"),
+
+        new AiToolDefinition(
             Id: "claude-code",
             DisplayName: "Claude Code CLI",
             Category: AiToolCategory.CompanionCli,
-            Description: "Anthropic Claude Code 终端工具",
-            InstallMethod: AiToolInstallMethod.NpmGlobalOrWinget,
+            Description: "Anthropic Claude Code 终端工具（npm / 官方原生安装脚本）",
+            InstallMethod: AiToolInstallMethod.ClaudeCodeInstaller,
             NpmPackageName: "@anthropic-ai/claude-code",
             CliCommandName: "claude",
             OfficialDownloadUrl: "https://docs.anthropic.com/en/docs/claude-code",
@@ -247,12 +280,13 @@ public static class AiToolCatalog
             Id: "opencode-cli",
             DisplayName: "OpenCode CLI",
             Category: AiToolCategory.CompanionCli,
-            Description: "OpenCode 开源终端编程助手",
-            InstallMethod: AiToolInstallMethod.NpmGlobalOrWinget,
+            Description: "OpenCode 开源终端编程助手（npm / GitHub 原生二进制）",
+            InstallMethod: AiToolInstallMethod.OpenCodeCliInstaller,
             NpmPackageName: "opencode-ai",
+            WingetId: "anomalyco.opencode",
             CliCommandName: "opencode",
             OfficialDownloadUrl: "https://opencode.ai",
-            ChangelogUrl: "https://github.com/sst/opencode/releases"),
+            ChangelogUrl: "https://github.com/anomalyco/opencode/releases"),
 
         new AiToolDefinition(
             Id: "aitoolmanager-self",

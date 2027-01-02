@@ -16,6 +16,7 @@ public class AppConfig
     public AiToolSyncConfig AiToolSync { get; set; } = new();
     public QuotaWarmupConfig QuotaWarmup { get; set; } = new();
     public ToolUpdatesConfig ToolUpdates { get; set; } = new();
+    public AutoSwitchConfig AutoSwitch { get; set; } = new();
 }
 
 public class AutoRefreshConfig
@@ -259,6 +260,25 @@ public class AiToolSyncConfig
     /// <summary>服务端下发/确认的客户端 ID（可选，随 X-Sync-Client-Id 一起校验）。</summary>
     public string? ClientId { get; set; }
 
+    /// <summary>本机持久化唯一设备标识（自动生成 32 位 GUID，即使多台电脑复用同一 AI-Tool 令牌也能区分不同机器）。</summary>
+    public string? DeviceId { get; set; }
+
+    public string EnsureDeviceId()
+    {
+        if (string.IsNullOrWhiteSpace(DeviceId))
+            DeviceId = Guid.NewGuid().ToString("N");
+        return DeviceId;
+    }
+
+    public string EffectiveDeviceName
+    {
+        get
+        {
+            var name = Environment.MachineName;
+            return string.IsNullOrWhiteSpace(name) ? "Windows-PC" : name.Trim();
+        }
+    }
+
     /// <summary>是否自动采集本地 ~/.codex/sessions 调用日志并幂等回传至 AI-Tool。</summary>
     public bool AutoUploadCodexUsage { get; set; } = true;
 
@@ -421,6 +441,25 @@ public class ToolUpdatesConfig
     }
 }
 
+/// <summary>Antigravity 低额度自动切号配置（严格遵循独占防封号守卫）。</summary>
+public class AutoSwitchConfig
+{
+    public bool Enabled { get; set; }
+    public int Gemini5hThresholdPct { get; set; } = 15;
+    public int GeminiWeeklyThresholdPct { get; set; } = 10;
+    public int MinTargetRemainingPct { get; set; } = 30;
+    public int CooldownMinutes { get; set; } = 10;
+    public bool AllowTakeoverProxyPoolAccount { get; set; }
+
+    public void EnsureNormalized()
+    {
+        Gemini5hThresholdPct = Math.Clamp(Gemini5hThresholdPct <= 0 ? 15 : Gemini5hThresholdPct, 1, 95);
+        GeminiWeeklyThresholdPct = Math.Clamp(GeminiWeeklyThresholdPct < 0 ? 0 : GeminiWeeklyThresholdPct, 0, 95);
+        MinTargetRemainingPct = Math.Clamp(MinTargetRemainingPct <= 0 ? 30 : MinTargetRemainingPct, 5, 100);
+        CooldownMinutes = Math.Clamp(CooldownMinutes <= 0 ? 10 : CooldownMinutes, 1, 1440);
+    }
+}
+
 /// <summary>左侧边栏多品牌快速启动配置（持久化在 config.json，支持自由配置品牌小卡片与启动项数量）。</summary>
 public class QuickLaunchConfig
 {
@@ -515,6 +554,8 @@ public static class ProxyDefaults
         config.QuotaWarmup.EnsureNormalized();
         config.ToolUpdates ??= new ToolUpdatesConfig();
         config.ToolUpdates.EnsureNormalized();
+        config.AutoSwitch ??= new AutoSwitchConfig();
+        config.AutoSwitch.EnsureNormalized();
 
         foreach (var builtin in new[] { BuiltinRules.Antigravity, BuiltinRules.BypassUpdaters })
         {

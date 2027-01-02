@@ -350,6 +350,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Connections.StartProxyHandler = () => ProxyVm.StartAsync();
         Connections.EnsureProxyTargetEnabledHandler = key => ProxyVm.EnsureTargetEnabledForLaunchAsync(key);
         Accounts.Warmup.StartProxyHandler = () => ProxyVm.StartAsync();
+        Dashboard.CloudGoogleAccountsProvider = () => Accounts.GoogleCloud.Accounts.Select(r => r.Model).ToList();
+        Accounts.GoogleCloud.AccountsChanged += () => _ = Dashboard.RefreshAsync();
         Settings.ToolUpdates.ToolsInventoryChanged += () => _ = RefreshInstalledClientsAsync(forceRefresh: true);
         Dashboard.RemoteQuotaRefreshRequested += async () =>
         {
@@ -740,6 +742,197 @@ public partial class MainViewModel : ObservableObject, IDisposable
             exePath,
             startProxyAsync: () => ProxyVm.StartAsync(),
             toast: msg => Toast?.Invoke(msg));
+
+    private readonly SemaphoreSlim _autoSwitchGate = new(1, 1);
+    private DateTimeOffset? _lastAutoSwitchUtc;
+
+    /// <summary>
+    /// 在后台刷额完成后评估是否触发 Antigravity 低额度自动切号：
+    /// 严格遵守独占防封号红线——AI-Tool 模式下强制 exclusiveDesktop=true、forceTakeover=false，
+    /// 绝不抢占他机使用中的账号（遇 409 lease_conflict 自动跳过顺延下一候选）。
+    /// </summary>
+    public async Task<bool> EvaluateAndRunAutoSwitchAsync(CancellationToken ct = default)
+    {
+        var cfg = AppServices.Config?.AutoSwitch;
+        if (cfg is null || !cfg.Enabled) return false;
+        cfg.EnsureNormalized();
+
+        if (!await _autoSwitchGate.WaitAsync(0, ct).ConfigureAwait(false))
+            return false;
+
+        try
+        {
+            var sync = AppServices.Config?.AiToolSync;
+            if (sync?.Enabled == true)
+            {
+                string? token = Core.Accounts.AiToolSync.SyncTokenProtector.Unprotect(sync.ProtectedSyncToken);
+                if (string.IsNullOrWhiteSpace(token) || string.IsNullOrWhiteSpace(sync.BaseUrl))
+                    return false;
+
+                var snapDispatcher = Application.Current?.Dispatcher;
+                var cloudRows = snapDispatcher is not null && !snapDispatcher.CheckAccess()
+                    ? await snapDispatcher.InvokeAsync(() => Accounts.GoogleCloud.Accounts.ToList()).Task.ConfigureAwait(false)
+                    : Accounts.GoogleCloud.Accounts.ToList();
+                if (cloudRows.Count < 2) return false;
+
+                string? currentId = sync.CurrentGoogleAiToolAccountId;
+                var currentRow = !string.IsNullOrWhiteSpace(currentId)
+                    ? cloudRows.FirstOrDefault(r => string.Equals(r.Id, currentId, StringComparison.OrdinalIgnoreCase))
+                    : (!string.IsNullOrWhiteSpace(sync.CurrentGoogleEmail)
+                        ? cloudRows.FirstOrDefault(r => string.Equals(r.Email, sync.CurrentGoogleEmail, StringComparison.OrdinalIgnoreCase))
+                        : null);
+                if (currentRow is null) return false;
+
+                var (cur5h, curWk, _) = Core.Accounts.AiToolSync.SyncGoogleAccountProjector.ExtractRemainingPcts(currentRow.Model);
+                var (shouldSwitch, reason) = Core.Accounts.Switching.AutoSwitchPolicyEvaluator.EvaluateTrigger(
+                    cur5h, curWk, cfg, _lastAutoSwitchUtc, DateTimeOffset.UtcNow);
+                if (!shouldSwitch) return false;
+
+                var candidates = cloudRows.Select(r =>
+                {
+                    var (g5, gw, cl) = Core.Accounts.AiToolSync.SyncGoogleAccountProjector.ExtractRemainingPcts(r.Model);
+                    return new Core.Accounts.Switching.AutoSwitchCandidate(
+                        r.Id, r.DisplayName, r.Email, r.PlanBadge,
+                        IsAiToolManaged: true,
+                        IsProxyActiveInAiTool: r.Model.IsEnabled,
+                        IsLeasedByOtherDevice: Core.Accounts.AiToolSync.AiToolSyncClient.IsLeaseHeldByOtherDevice(r.Model.ActiveLease, sync.DeviceId, sync.ClientId),
+                        IsHealthy: !r.Model.DisabledByUpstream && !r.Model.RequiresReauth && !r.Model.IsQuotaCooling,
+                        Gemini5hPct: g5,
+                        GeminiWeeklyPct: gw,
+                        ClaudePct: cl);
+                });
+
+                var ranked = Core.Accounts.Switching.AutoSwitchPolicyEvaluator.RankSafeCandidates(
+                    currentRow.Id, candidates, cur5h, curWk, cfg);
+                if (ranked.Count == 0)
+                {
+                    Core.Common.Logging.AppLog.Info($"[auto-switch] {reason}，但暂无满足独占与余量条件的安全候选账号");
+                    return false;
+                }
+
+                string deviceId = sync.EnsureDeviceId();
+                string deviceName = sync.EffectiveDeviceName;
+
+                foreach (var cand in ranked.Take(3))
+                {
+                    var targetDto = cloudRows.First(r => string.Equals(r.Id, cand.Id, StringComparison.OrdinalIgnoreCase)).Model;
+                    Core.Accounts.AiToolSync.SyncGoogleLeaseDto lease;
+                    try
+                    {
+                        lease = await AppServices.AiToolSyncClient.LeaseGoogleCredentialAsync(
+                            sync.BaseUrl, token, sync.ClientId, cand.Id,
+                            forceRefresh: false,
+                            exclusiveDesktop: true,
+                            deviceId: deviceId,
+                            deviceName: deviceName,
+                            forceTakeover: false,
+                            leasePurpose: "desktop",
+                            ct: ct).ConfigureAwait(false);
+                    }
+                    catch (Core.Accounts.AiToolSync.AiToolSyncException ex) when (string.Equals(ex.ErrorCode, "lease_conflict", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Core.Common.Logging.AppLog.Info($"[auto-switch] 候选 {cand.DisplayName} 已被其他设备占用（409 冲突），跳过并尝试下一候选");
+                        continue;
+                    }
+
+                    var swResult = await AppServices.GoogleAiToolSwitcher.ApplyLeaseAsync(
+                        lease, AppServices.AccountStore, AppServices.SwitchService, AppServices.Config!,
+                        ct: ct,
+                        liveWindows: targetDto.Windows,
+                        lastQuotaCheckedAt: targetDto.LastQuotaCheckedAt).ConfigureAwait(false);
+
+                    if (!swResult.Success)
+                    {
+                        Core.Common.Logging.AppLog.Warn($"[auto-switch] 切换至 {cand.DisplayName} 失败：{swResult.Message}");
+                        return false;
+                    }
+
+                    _lastAutoSwitchUtc = DateTimeOffset.UtcNow;
+                    AppServices.RecordSwitchedAccountForEnhancement(lease.Email);
+                    AppServices.SaveConfigInBackground();
+
+                    string toastMsg = $"已自动切号（{reason}）：{currentRow.DisplayName} → {cand.DisplayName}（5H {cand.Gemini5hPct}% / 周 {cand.GeminiWeeklyPct}%）";
+                    Core.Common.Logging.AppLog.Info($"[auto-switch] {toastMsg}");
+                    var dispatcher = Application.Current?.Dispatcher;
+                    if (dispatcher is not null && !dispatcher.HasShutdownStarted)
+                    {
+                        await dispatcher.InvokeAsync(async () =>
+                        {
+                            await Accounts.GoogleCloud.LoadFromAiToolAsync();
+                            await Dashboard.RefreshAsync();
+                            Toast?.Invoke(toastMsg);
+                        }).Task.Unwrap().ConfigureAwait(false);
+                    }
+                    return true;
+                }
+
+                return false;
+            }
+
+            // 本地独立模式自动切号
+            var localAll = await Task.Run(() => AppServices.AccountStore.ListAll(), ct).ConfigureAwait(false);
+            if (localAll.Count < 2) return false;
+
+            var (_, classicId, ideId, agyId) = await AppServices.SwitchService.DetectClientStatesAsync().ConfigureAwait(false);
+            string? activeLocalId = classicId ?? ideId ?? agyId;
+            if (string.IsNullOrWhiteSpace(activeLocalId)) return false;
+
+            var activeAcc = localAll.FirstOrDefault(a => string.Equals(a.Id, activeLocalId, StringComparison.OrdinalIgnoreCase));
+            if (activeAcc is null) return false;
+
+            var activeVm = new AccountRowVm(activeAcc);
+            var (localShould, localReason) = Core.Accounts.Switching.AutoSwitchPolicyEvaluator.EvaluateTrigger(
+                activeVm.Gemini5hPct, activeVm.GeminiWeeklyPct, cfg, _lastAutoSwitchUtc, DateTimeOffset.UtcNow);
+            if (!localShould) return false;
+
+            var localCandidates = localAll.Select(a =>
+            {
+                var vm = new AccountRowVm(a);
+                return new Core.Accounts.Switching.AutoSwitchCandidate(
+                    a.Id, a.DisplayName, a.Email, vm.Tier,
+                    IsAiToolManaged: false,
+                    IsProxyActiveInAiTool: false,
+                    IsLeasedByOtherDevice: false,
+                    IsHealthy: vm.StatusKind == "success",
+                    Gemini5hPct: vm.Gemini5hPct,
+                    GeminiWeeklyPct: vm.GeminiWeeklyPct,
+                    ClaudePct: Math.Max(vm.Claude5hPct, vm.ClaudeWeeklyPct));
+            });
+
+            var bestLocal = Core.Accounts.Switching.AutoSwitchPolicyEvaluator.RankSafeCandidates(
+                activeAcc.Id, localCandidates, activeVm.Gemini5hPct, activeVm.GeminiWeeklyPct, cfg).FirstOrDefault();
+            if (bestLocal is null) return false;
+
+            var targetAcc = localAll.First(a => string.Equals(a.Id, bestLocal.Id, StringComparison.OrdinalIgnoreCase));
+            var localSwitchRes = await AppServices.SwitchService.SwitchAllInstalledAsync(targetAcc, ct).ConfigureAwait(false);
+            if (!localSwitchRes.Success) return false;
+
+            _lastAutoSwitchUtc = DateTimeOffset.UtcNow;
+            AppServices.RecordSwitchedAccountForEnhancement(targetAcc.Email);
+            string localMsg = $"已自动切号（{localReason}）：{activeAcc.DisplayName} → {targetAcc.DisplayName}（5H {bestLocal.Gemini5hPct}% / 周 {bestLocal.GeminiWeeklyPct}%）";
+            Core.Common.Logging.AppLog.Info($"[auto-switch] {localMsg}");
+            var ui = Application.Current?.Dispatcher;
+            if (ui is not null && !ui.HasShutdownStarted)
+            {
+                await ui.InvokeAsync(async () =>
+                {
+                    await Dashboard.RefreshAsync();
+                    await Accounts.RefreshAsync();
+                    Toast?.Invoke(localMsg);
+                }).Task.Unwrap().ConfigureAwait(false);
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Core.Common.Logging.AppLog.Debug($"[auto-switch] 自动切号评估异常：{ex.Message}");
+            return false;
+        }
+        finally
+        {
+            _autoSwitchGate.Release();
+        }
+    }
 
     public void Dispose()
     {
