@@ -183,6 +183,32 @@
                 </StackPanel>
             </Grid>
 
+            <!-- ========== 可选 AI 工具更新提醒条（仅检测到可升级工具时显示） ========== -->
+            <Border Style="{DynamicResource CardInset}" Padding="11,7" Margin="0,0,0,10"
+                    BorderBrush="{DynamicResource Brush.Warning}" Background="{DynamicResource Brush.WarningSoft}"
+                    Visibility="{Binding HasToolUpdatesBanner, Converter={StaticResource BoolToVis}}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <DockPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                        <Ellipse DockPanel.Dock="Left" Width="6" Height="6" Fill="{DynamicResource Brush.Warning}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                        <TextBlock DockPanel.Dock="Left" Text="{Binding ToolUpdatesBannerTitle}" FontSize="11.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource Brush.Content}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="{Binding ToolUpdatesBannerDetail}" FontFamily="{StaticResource Font.Mono}" FontSize="11"
+                                   Foreground="{DynamicResource Brush.ContentSub}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                   ToolTip="{Binding ToolUpdatesBannerDetail}"/>
+                    </DockPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Style="{DynamicResource BtnCompact}" Content="前往升级" Margin="0,0,4,0"
+                                Command="{Binding OpenToolUpdatesCommand}"/>
+                        <Button Style="{DynamicResource BtnGhost}" Content="忽略" Padding="6,2" MinHeight="24"
+                                Command="{Binding DismissToolUpdatesBannerCommand}"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
             <!-- ========== 自动刷新频率快捷控制条（关闭 / 2分 / 3分 / 5分 / 10分 / 30分） ========== -->
             <Border Style="{DynamicResource CardInset}" Padding="11,6" Margin="0,0,0,10">
                 <Grid>

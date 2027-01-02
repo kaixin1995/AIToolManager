@@ -8,6 +8,7 @@ using Core.Accounts.Models;
 using Core.Accounts.OAuth;
 using Core.Accounts.Quota;
 using Core.Accounts.Storage;
+using Core.Accounts.Switching;
 using Core.Common.Config;
 using Core.Common.Discovery;
 using Core.Common.Io;
@@ -39,6 +40,9 @@ public sealed class ProcessAgyCliRunner : IAgyCliRunner
 {
     private static readonly string[] EnvKeysToClear =
     {
+        "AGY_ADC_AUTH",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "ANTIGRAVITY_PROJECT_ID",
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "GOOGLE_CLOUD_PROJECT",
@@ -122,8 +126,9 @@ public sealed class ProcessAgyCliRunner : IAgyCliRunner
 
 /// <summary>
 /// Antigravity (agy CLI) 隔离凭证唤醒执行器：
-/// 通过 AGY_ADC_AUTH=1 + GOOGLE_APPLICATION_CREDENTIALS(临时 adc.json) + ANTIGRAVITY_PROJECT_ID
-/// + 独立 USERPROFILE/HOME/APPDATA/LOCALAPPDATA，与桌面版 Windows 凭据管理器及 ~/.gemini/ 完全物理隔离。
+/// 通过 AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 + AGY_CLI_DISABLE_AUTO_UPDATE=1 + --no-server
+/// + 独立 USERPROFILE/HOME/APPDATA/LOCALAPPDATA + consumer 文件令牌（antigravity-oauth-token），
+/// 直接走 consumer loadCodeAssist/generate 链路，彻底避开 Vertex/Agent Platform 403 与桌面版 Windows 凭据管理器。
 /// </summary>
 public sealed class AntigravityCliWarmupProvider : IWarmupProvider
 {
@@ -131,15 +136,15 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
 
     public static readonly IReadOnlyList<string> BuiltinFallbackModels = new[]
     {
-        "gemini-4-carbon-low",
-        "gemini-4-carbon-medium",
-        "gemini-4-carbon-high",
         "gemini-4-hydrogen-low",
-        "gemini-4-hydrogen-medium",
-        "gemini-4-neon-low",
-        "gemini-4-neon-medium",
+        "gemini-4-carbon-low",
+        "gemini-4-argon-low",
+        "gemini-4-argon-medium",
+        "gemini-4-argon-high",
         "gemini-3.8-flash-low",
-        "gemini-3.8-pro-low",
+        "gemini-3.8-flash-medium",
+        "gemini-3.8-flash-high",
+        "gemini-3.7-flash-low",
     };
 
     private static readonly Regex ModelIdRegex = new(@"^[a-z0-9][a-z0-9._-]{3,}$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -258,18 +263,17 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
         }
 
         string profileDir = EnsureIsolatedProfile(candidate, cred.MachineId);
-        string adcPath = Path.Combine(profileDir, $".adc-warmup-{Guid.NewGuid():N}.json");
+        var writtenFiles = WriteConsumerTokenFiles(profileDir, cred.Token);
 
         try
         {
-            WriteAdcFile(adcPath, cred);
-            var env = BuildIsolatedEnvironment(profileDir, adcPath, cred.ProjectId);
+            var env = BuildIsolatedEnvironment(profileDir);
             var args = new List<string>
             {
+                "--no-server",
                 "-p", prompt,
                 "--model", effectiveModel,
                 "--disable-slash-commands",
-                "--mode", "plan",
                 "--output-format", "text",
                 "--print-timeout", $"{effectiveTimeout}s",
             };
@@ -304,7 +308,8 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
         }
         finally
         {
-            ShredAndDeleteFile(adcPath);
+            foreach (var file in writtenFiles)
+                ShredAndDeleteFile(file);
         }
     }
 
@@ -327,14 +332,13 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
             return BuiltinFallbackModels;
 
         string profileDir = EnsureIsolatedProfile(eligible, cred.MachineId);
-        string adcPath = Path.Combine(profileDir, $".adc-models-{Guid.NewGuid():N}.json");
+        var writtenFiles = WriteConsumerTokenFiles(profileDir, cred.Token);
         try
         {
-            WriteAdcFile(adcPath, cred);
-            var env = BuildIsolatedEnvironment(profileDir, adcPath, cred.ProjectId);
-            // 注意：agy models 子命令不接受 --log-file 参数
+            var env = BuildIsolatedEnvironment(profileDir);
+            // --no-server 必须放在子命令 models 之前
             var output = await _runner.RunAsync(
-                new AgyCliInvocation(exePath, new[] { "models" }, WorkspaceDirectory, env, 30),
+                new AgyCliInvocation(exePath, new[] { "--no-server", "models" }, WorkspaceDirectory, env, 30),
                 ct).ConfigureAwait(false);
 
             if (output.ExitCode != 0 || string.IsNullOrWhiteSpace(output.StdOut))
@@ -350,7 +354,8 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
         }
         finally
         {
-            ShredAndDeleteFile(adcPath);
+            foreach (var file in writtenFiles)
+                ShredAndDeleteFile(file);
         }
     }
 
@@ -369,13 +374,12 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
             return (null, credError ?? "无法解析账号凭据");
 
         string profileDir = EnsureIsolatedProfile(candidate, cred.MachineId);
-        string adcPath = Path.Combine(profileDir, "interactive-adc.json");
-        WriteAdcFile(adcPath, cred);
+        WriteConsumerTokenFiles(profileDir, cred.Token);
 
-        var env = BuildIsolatedEnvironment(profileDir, adcPath, cred.ProjectId);
+        var env = BuildIsolatedEnvironment(profileDir);
         string args = !string.IsNullOrWhiteSpace(defaultModel)
-            ? $"--model \"{defaultModel.Trim()}\""
-            : "";
+            ? $"--no-server --model \"{defaultModel.Trim()}\""
+            : "--no-server";
 
         string label = string.IsNullOrWhiteSpace(candidate.DisplayName) ? candidate.Email : candidate.DisplayName;
         var spec = new InteractiveCliLaunchSpec(
@@ -418,14 +422,9 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
         return result;
     }
 
-    private sealed record ResolvedAdcCredentials(
-        string ClientId,
-        string ClientSecret,
-        string RefreshToken,
-        string ProjectId,
-        string? MachineId);
+    private sealed record ResolvedConsumerToken(TokenData Token, string? MachineId);
 
-    private async Task<(ResolvedAdcCredentials? Cred, string? Error)> ResolveCredentialsAsync(
+    private async Task<(ResolvedConsumerToken? Cred, string? Error)> ResolveCredentialsAsync(
         WarmupAccountCandidate candidate,
         CancellationToken ct)
     {
@@ -444,19 +443,33 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
                     sync.BaseUrl, token, sync.ClientId, candidate.Id,
                     forceRefresh: false, exclusiveDesktop: false, ct: ct).ConfigureAwait(false);
 
+                // 若租约返回空 access_token 或即将过期（<= 3 分钟），主动让 AI-Tool 服务端刷新一次
+                if (IsLeaseAccessTokenStale(lease))
+                {
+                    lease = await _aiToolClient.LeaseGoogleCredentialAsync(
+                        sync.BaseUrl, token, sync.ClientId, candidate.Id,
+                        forceRefresh: true, exclusiveDesktop: false, ct: ct).ConfigureAwait(false);
+                }
+
                 if (string.IsNullOrWhiteSpace(lease.RefreshToken))
                     return (null, "AI-Tool 返回的凭据缺少 refresh_token，请先在 AI-Tool 重新授权");
 
-                if (string.IsNullOrWhiteSpace(lease.ProjectId))
-                    return (null, "AI-Tool 租约缺少 Project ID，请先在 AI-Tool 刷新该账号信息");
+                if (string.IsNullOrWhiteSpace(lease.AccessToken))
+                    return (null, "AI-Tool 返回的凭据缺少 access_token，请先在 AI-Tool 刷新授权");
 
-                var oauthClient = OAuthClients.Personal;
-                return (new ResolvedAdcCredentials(
-                    oauthClient.ClientId,
-                    oauthClient.ClientSecret,
-                    lease.RefreshToken,
-                    lease.ProjectId.Trim(),
-                    lease.DeviceProfile?.MachineId), null);
+                long expirySec = ParseExpiryUnixSeconds(lease.TokenExpiresAt);
+                var tokenData = new TokenData
+                {
+                    AccessToken = lease.AccessToken,
+                    RefreshToken = lease.RefreshToken,
+                    TokenType = "Bearer",
+                    ExpiryTimestamp = expirySec,
+                    Email = lease.Email ?? candidate.Email,
+                    ProjectId = string.IsNullOrWhiteSpace(lease.ProjectId) ? null : lease.ProjectId.Trim(),
+                    OauthClientKey = OAuthClients.PersonalKey,
+                };
+
+                return (new ResolvedConsumerToken(tokenData, lease.DeviceProfile?.MachineId), null);
             }
             catch (Exception ex)
             {
@@ -478,24 +491,25 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
         if (!tokenState.Success)
             return (null, $"刷新账号令牌失败：{tokenState.Error}");
 
-        if (string.IsNullOrWhiteSpace(account.Token.ProjectId))
-        {
-            var outcome = await refresher.RefreshWithAutoRetryAsync(
-                account, acc => Task.Run(() => _accountStore.Save(acc), ct)).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(outcome.ProjectId))
-                account.Token.ProjectId = outcome.ProjectId;
-        }
+        return (new ResolvedConsumerToken(account.Token, account.DeviceProfile?.MachineId), null);
+    }
 
-        if (string.IsNullOrWhiteSpace(account.Token.ProjectId))
-            return (null, "账号缺少 Project ID，请先在「账号管理」页刷新一次该账号额度");
+    private static bool IsLeaseAccessTokenStale(SyncGoogleLeaseDto lease)
+    {
+        if (string.IsNullOrWhiteSpace(lease.AccessToken))
+            return true;
+        if (string.IsNullOrWhiteSpace(lease.TokenExpiresAt))
+            return true;
+        if (!DateTimeOffset.TryParse(lease.TokenExpiresAt.Trim(), out var expiresAt))
+            return true;
+        return expiresAt.ToUniversalTime() <= DateTimeOffset.UtcNow.AddMinutes(3);
+    }
 
-        var client = OAuthClients.Get(account.Token.OauthClientKey);
-        return (new ResolvedAdcCredentials(
-            client.ClientId,
-            client.ClientSecret,
-            account.Token.RefreshToken,
-            account.Token.ProjectId.Trim(),
-            account.DeviceProfile?.MachineId), null);
+    private static long ParseExpiryUnixSeconds(string? raw)
+    {
+        if (!string.IsNullOrWhiteSpace(raw) && DateTimeOffset.TryParse(raw.Trim(), out var parsed))
+            return parsed.ToUnixTimeSeconds();
+        return Account.NowSec() + 3500;
     }
 
     private string EnsureIsolatedProfile(WarmupAccountCandidate candidate, string? resolvedMachineId)
@@ -507,6 +521,14 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
         Directory.CreateDirectory(cliDir);
         Directory.CreateDirectory(Path.Combine(profileDir, "AppData", "Roaming"));
         Directory.CreateDirectory(Path.Combine(profileDir, "AppData", "Local"));
+
+        // 清理旧版 ADC 模式遗留的临时文件
+        try
+        {
+            foreach (var stale in Directory.EnumerateFiles(profileDir, "*adc*.json"))
+                ShredAndDeleteFile(stale);
+        }
+        catch { /* ignore */ }
 
         // 1. 隔离 installation_id：优先对齐账号专属 MachineId，否则按账号键生成稳定 GUID
         string installIdPath = Path.Combine(cliDir, "installation_id");
@@ -523,6 +545,38 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
         EnsureTrustedWorkspaceSetting(settingsPath, WorkspaceDirectory);
 
         return profileDir;
+    }
+
+    private static List<string> WriteConsumerTokenFiles(string profileDir, TokenData token)
+    {
+        var written = new List<string>();
+        string geminiDir = Path.Combine(profileDir, ".gemini");
+        string cliDir = Path.Combine(geminiDir, "antigravity-cli");
+        Directory.CreateDirectory(cliDir);
+
+        string classicPath = Path.Combine(cliDir, "antigravity-oauth-token");
+        string unifiedPath = Path.Combine(cliDir, "antigravity-oauth-token-unified");
+        string unifiedFlagPath = Path.Combine(geminiDir, "antigravity-unified-session");
+
+        string classicPayload = KeyringStore.BuildPayload(token, unified: false);
+        AtomicFile.WriteText(classicPath, classicPayload);
+        written.Add(classicPath);
+
+        if (KeyringStore.IsUnifiedClient(token))
+        {
+            string unifiedPayload = KeyringStore.BuildPayload(token, unified: true);
+            AtomicFile.WriteText(unifiedPath, unifiedPayload);
+            AtomicFile.WriteText(unifiedFlagPath, "");
+            written.Add(unifiedPath);
+            written.Add(unifiedFlagPath);
+        }
+        else
+        {
+            try { if (File.Exists(unifiedPath)) File.Delete(unifiedPath); } catch { }
+            try { if (File.Exists(unifiedFlagPath)) File.Delete(unifiedFlagPath); } catch { }
+        }
+
+        return written;
     }
 
     private static void EnsureTrustedWorkspaceSetting(string settingsPath, string workspaceDir)
@@ -561,27 +615,12 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
         }
     }
 
-    private static void WriteAdcFile(string adcPath, ResolvedAdcCredentials cred)
-    {
-        var payload = new
-        {
-            type = "authorized_user",
-            client_id = cred.ClientId,
-            client_secret = cred.ClientSecret,
-            refresh_token = cred.RefreshToken,
-            quota_project_id = cred.ProjectId,
-        };
-        string json = JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
-        AtomicFile.WriteText(adcPath, json);
-    }
-
-    private Dictionary<string, string> BuildIsolatedEnvironment(string profileDir, string adcPath, string projectId)
+    private Dictionary<string, string> BuildIsolatedEnvironment(string profileDir)
     {
         var env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["AGY_ADC_AUTH"] = "1",
-            ["GOOGLE_APPLICATION_CREDENTIALS"] = adcPath,
-            ["ANTIGRAVITY_PROJECT_ID"] = projectId,
+            ["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1",
+            ["AGY_CLI_DISABLE_AUTO_UPDATE"] = "1",
             ["USERPROFILE"] = profileDir,
             ["HOME"] = profileDir,
             ["APPDATA"] = Path.Combine(profileDir, "AppData", "Roaming"),
@@ -633,7 +672,6 @@ public sealed class AntigravityCliWarmupProvider : IWarmupProvider
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(seed));
         var bytes = new byte[16];
         Array.Copy(hash, bytes, 16);
-        // RFC 4122 v4 variant bits
         bytes[6] = (byte)((bytes[6] & 0x0F) | 0x40);
         bytes[8] = (byte)((bytes[8] & 0x3F) | 0x80);
         return new Guid(bytes);

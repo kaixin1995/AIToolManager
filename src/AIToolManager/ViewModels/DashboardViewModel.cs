@@ -48,7 +48,13 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     private readonly Action<ProxyState>? _proxyStateHandler;
     private readonly Action<string>? _proxyHealthHandler;
     private readonly Action<TrafficSample>? _trafficHandler;
+    private readonly Action<IReadOnlyList<Core.Common.Tools.AiToolStatusSnapshot>>? _toolUpdatesHandler;
+    private bool _toolUpdatesDismissed;
     private int _disposed;
+
+    [ObservableProperty] private bool _hasToolUpdatesBanner;
+    [ObservableProperty] private string _toolUpdatesBannerTitle = "";
+    [ObservableProperty] private string _toolUpdatesBannerDetail = "";
 
     [ObservableProperty] private int _totalCount;
     [ObservableProperty] private int _healthyCount;
@@ -163,6 +169,12 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
                     TrafficText = $"↑ {UpSpeedText}   ↓ {DownSpeedText}";
                 });
             AppServices.TrafficStats.Sampled += _trafficHandler;
+        }
+        if (AppServices.ToolUpdates is not null)
+        {
+            _toolUpdatesHandler = list => Application.Current?.Dispatcher.BeginInvoke(() => ApplyToolUpdatesBanner(list));
+            AppServices.ToolUpdates.SnapshotsChanged += _toolUpdatesHandler;
+            ApplyToolUpdatesBanner(AppServices.ToolUpdates.GetSnapshots());
         }
         SyncAutoRefreshPresetFromConfig();
     }
@@ -865,6 +877,33 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void GoToPage(string page) => NavigateRequested?.Invoke(page);
 
+    [RelayCommand]
+    private void OpenToolUpdates() => NavigateRequested?.Invoke("settings");
+
+    [RelayCommand]
+    private void DismissToolUpdatesBanner()
+    {
+        _toolUpdatesDismissed = true;
+        HasToolUpdatesBanner = false;
+    }
+
+    public void ApplyToolUpdatesBanner(IReadOnlyList<Core.Common.Tools.AiToolStatusSnapshot> snapshots)
+    {
+        var updatable = snapshots.Where(s => s.UpdateAvailable).ToList();
+        if (updatable.Count == 0)
+        {
+            _toolUpdatesDismissed = false;
+            HasToolUpdatesBanner = false;
+            ToolUpdatesBannerTitle = "";
+            ToolUpdatesBannerDetail = "";
+            return;
+        }
+        if (_toolUpdatesDismissed) return;
+        ToolUpdatesBannerTitle = $"发现 {updatable.Count} 个 AI 工具可升级";
+        ToolUpdatesBannerDetail = string.Join(" · ", updatable.Select(s => $"{s.Definition.DisplayName} {s.LocalVersion} → {s.LatestVersion}"));
+        HasToolUpdatesBanner = true;
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
@@ -875,6 +914,8 @@ public partial class DashboardViewModel : ObservableObject, IDisposable
         }
         if (AppServices.TrafficStats is not null && _trafficHandler is not null)
             AppServices.TrafficStats.Sampled -= _trafficHandler;
+        if (AppServices.ToolUpdates is not null && _toolUpdatesHandler is not null)
+            AppServices.ToolUpdates.SnapshotsChanged -= _toolUpdatesHandler;
     }
 
     /// <summary>池指标：组内加权均值 + 双向木桶约束（5H 受周配额硬顶压制、周见底熔断归 0）。</summary>

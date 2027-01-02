@@ -18,7 +18,10 @@ public sealed partial class WarmupCandidateRowVm : ObservableObject
     [ObservableProperty] private string _lastWarmupText = "尚未唤醒";
     [ObservableProperty] private string _lastWarmupTooltip = "";
     [ObservableProperty] private bool _lastWarmupFailed;
-    [ObservableProperty] private bool _isEligibleInCurrentScope;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsSkippedInCurrentScope))]
+    [NotifyPropertyChangedFor(nameof(EligibilityDotTooltip))]
+    private bool _isEligibleInCurrentScope;
 
     public WarmupCandidateRowVm(
         WarmupAccountCandidate model,
@@ -41,6 +44,13 @@ public sealed partial class WarmupCandidateRowVm : ObservableObject
     public string Email => Model.Email;
     public string PlanTier => Model.PlanTier;
     public bool IsHealthy => Model.IsHealthy;
+    public bool IsSkippedInCurrentScope => !IsEligibleInCurrentScope;
+
+    public string EligibilityDotTooltip => !Model.IsHealthy
+        ? $"已跳过：{Model.StatusNote}"
+        : IsEligibleInCurrentScope
+            ? "当前范围已纳入自动唤醒"
+            : "当前范围已跳过此账号";
 
     public string IsolationBadgeText => Model.IsAiToolManaged
         ? (Model.IsProxyActiveInAiTool ? "代理池运行中" : "桌面独占")
@@ -55,8 +65,8 @@ public sealed partial class WarmupCandidateRowVm : ObservableObject
         : Model.IsAiToolManaged
             ? (Model.IsProxyActiveInAiTool
                 ? "该账号在 AI-Tool 代理池启用中，默认「桌面独占」策略会自动跳过以防双 IP 并发"
-                : "该账号已在 AI-Tool 停用代理调度，唤醒请求仍使用 exclusiveDesktop=false 租约且隔离 CLI 凭证")
-            : "本地独立模式账号，唤醒通过 AGY_ADC_AUTH 隔离凭证运行，不修改桌面版登录状态";
+                : "该账号已在 AI-Tool 停用代理调度，唤醒请求使用 exclusiveDesktop=false 租约且隔离 CLI 凭证")
+            : "本地独立模式账号，唤醒通过文件令牌隔离运行，不修改桌面版登录状态";
 
     public string QuotaSummaryText
     {
@@ -129,7 +139,7 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
     private readonly Action? _historyHandler;
     private readonly HashSet<string> _selectedAccountIds = new(StringComparer.OrdinalIgnoreCase);
     private int _disposed;
-    private bool _suppressSaveHint;
+    private bool _suppressAutoSave;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsAntigravitySubTab))]
@@ -139,9 +149,11 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
     public bool IsAntigravitySubTab => string.Equals(ActiveSubTab, "antigravity", StringComparison.OrdinalIgnoreCase);
     public bool IsCodexSubTab => string.Equals(ActiveSubTab, "codex", StringComparison.OrdinalIgnoreCase);
 
-    // ---- 核心配置 ----
+    // ---- 核心配置（即时自动保存） ----
     [ObservableProperty] private bool _enabled;
     [ObservableProperty] private string _targetModel = AntigravityWarmupConfig.DefaultTargetModel;
+    [ObservableProperty] private bool _isCustomModelInputOpen;
+    [ObservableProperty] private string _customModelInput = "";
     [ObservableProperty] private bool _triggerOnWeeklyReset = true;
     [ObservableProperty] private bool _triggerOnFiveHourReset;
     [ObservableProperty] private bool _enableIntervalPolling = true;
@@ -169,35 +181,16 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
         _ => "custom",
     };
 
-    partial void OnIntervalMinutesChanged(int value)
-    {
-        OnPropertyChanged(nameof(IntervalPresetKey));
-        MarkDirty();
-    }
-
-    partial void OnJitterMinutesChanged(int value)
-    {
-        OnPropertyChanged(nameof(IntervalPresetKey));
-        MarkDirty();
-    }
-    partial void OnAccountScopeChanged(string value)
-    {
-        OnPropertyChanged(nameof(IsScopeDesktopOnly));
-        OnPropertyChanged(nameof(IsScopeSelected));
-        OnPropertyChanged(nameof(IsScopeAll));
-        RecomputeCandidateEligibility();
-    }
-
     // ---- 实时状态 ----
     [ObservableProperty] private bool _isBusy;
     [ObservableProperty] private bool _isExecuting;
-    [ObservableProperty] private string _statusHeadline = "定时唤醒未启用";
+    [ObservableProperty] private string _statusHeadline = "后台唤醒未启用";
     [ObservableProperty] private string _statusSummary = "尚未执行";
     [ObservableProperty] private string _nextRunText = "未排期";
     [ObservableProperty] private string _statsText = "成功 0 · 失败 0";
     [ObservableProperty] private string _cliPathText = "检测中…";
+    [ObservableProperty] private string _cliStatusShortText = "检测 agy CLI…";
     [ObservableProperty] private bool _isCliDetected;
-    [ObservableProperty] private bool _hasUnsavedChanges;
 
     public ObservableCollection<string> AvailableModels { get; } = new(AntigravityCliWarmupProvider.BuiltinFallbackModels);
     public ObservableCollection<WarmupCandidateRowVm> Candidates { get; } = new();
@@ -209,6 +202,7 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
     public bool HasNoHistory => History.Count == 0;
     public int EligibleCount => Candidates.Count(c => c.IsEligibleInCurrentScope);
     public int SelectedCount => _selectedAccountIds.Count;
+    public string EligibleSummaryText => $"本轮命中 {EligibleCount}/{Candidates.Count}";
 
     public Func<Task>? StartProxyHandler { get; set; }
     public event Action<string>? Toast;
@@ -255,22 +249,26 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
         }
     }
 
+    private void EnsureModelInAvailableList(string modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return;
+        if (!AvailableModels.Any(m => string.Equals(m, modelId, StringComparison.OrdinalIgnoreCase)))
+            AvailableModels.Insert(0, modelId);
+    }
+
     public void LoadConfigToFields()
     {
-        _suppressSaveHint = true;
+        _suppressAutoSave = true;
         try
         {
             var cfg = AppServices.Config?.QuotaWarmup?.Antigravity ?? new AntigravityWarmupConfig();
             cfg.EnsureNormalized();
 
-            Enabled = cfg.Enabled;
-            TargetModel = cfg.TargetModel;
-            if (!string.IsNullOrWhiteSpace(cfg.TargetModel)
-                && !AvailableModels.Any(m => string.Equals(m, cfg.TargetModel, StringComparison.OrdinalIgnoreCase)))
-            {
-                AvailableModels.Insert(0, cfg.TargetModel);
-            }
+            EnsureModelInAvailableList(cfg.TargetModel);
 
+            Enabled = cfg.Enabled;
+            // 始终引用 AvailableModels 中的同一实例，保证 ComboBox SelectedItem 精确匹配回显
+            TargetModel = AvailableModels.First(m => string.Equals(m, cfg.TargetModel, StringComparison.OrdinalIgnoreCase));
             TriggerOnWeeklyReset = cfg.TriggerOnWeeklyReset;
             TriggerOnFiveHourReset = cfg.TriggerOnFiveHourReset;
             EnableIntervalPolling = cfg.EnableIntervalPolling;
@@ -289,12 +287,18 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
             foreach (var id in cfg.SelectedAccountIds)
                 _selectedAccountIds.Add(id);
 
-            HasUnsavedChanges = false;
+            RecomputeCandidateEligibility();
         }
         finally
         {
-            _suppressSaveHint = false;
+            _suppressAutoSave = false;
         }
+    }
+
+    private void AutoSaveIfReady()
+    {
+        if (_suppressAutoSave) return;
+        SaveFieldsToConfig(notifyToast: false);
     }
 
     private void SaveFieldsToConfig(bool notifyToast)
@@ -328,12 +332,11 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
         cfg.RefreshQuotaAfterWarmup = RefreshQuotaAfterWarmup;
         cfg.EnsureNormalized();
 
-        // 回填归一化后的值
+        // 回填归一化后的值（若输入越界自动钳制）
         LoadConfigToFields();
 
         AppServices.SaveConfigInBackground();
         AppServices.WarmupScheduler?.OnConfigUpdated(recalculateInterval);
-        RecomputeCandidateEligibility();
 
         if (notifyToast)
             Toast?.Invoke(cfg.Enabled
@@ -341,24 +344,41 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
                 : "已保存唤醒配置（后台自动唤醒已关闭）");
     }
 
-    private void MarkDirty()
+    partial void OnEnabledChanged(bool value) => AutoSaveIfReady();
+    partial void OnTargetModelChanged(string value)
     {
-        if (!_suppressSaveHint)
-            HasUnsavedChanges = true;
+        if (_suppressAutoSave) return;
+        if (string.IsNullOrWhiteSpace(value)) return;
+        AutoSaveIfReady();
     }
-
-    partial void OnEnabledChanged(bool value) => MarkDirty();
-    partial void OnTargetModelChanged(string value) => MarkDirty();
-    partial void OnTriggerOnWeeklyResetChanged(bool value) => MarkDirty();
-    partial void OnTriggerOnFiveHourResetChanged(bool value) => MarkDirty();
-    partial void OnEnableIntervalPollingChanged(bool value) => MarkDirty();
-    partial void OnIntervalOnlyWhenResetOrFullChanged(bool value) => MarkDirty();
-    partial void OnEnableScheduledTimesChanged(bool value) => MarkDirty();
-    partial void OnScheduledTimesChanged(string value) => MarkDirty();
-    partial void OnCooldownMinutesChanged(int value) => MarkDirty();
-    partial void OnAccountStaggerSecondsChanged(int value) => MarkDirty();
-    partial void OnRequestTimeoutSecondsChanged(int value) => MarkDirty();
-    partial void OnRefreshQuotaAfterWarmupChanged(bool value) => MarkDirty();
+    partial void OnTriggerOnWeeklyResetChanged(bool value) => AutoSaveIfReady();
+    partial void OnTriggerOnFiveHourResetChanged(bool value) => AutoSaveIfReady();
+    partial void OnEnableIntervalPollingChanged(bool value) => AutoSaveIfReady();
+    partial void OnIntervalMinutesChanged(int value)
+    {
+        OnPropertyChanged(nameof(IntervalPresetKey));
+        AutoSaveIfReady();
+    }
+    partial void OnJitterMinutesChanged(int value)
+    {
+        OnPropertyChanged(nameof(IntervalPresetKey));
+        AutoSaveIfReady();
+    }
+    partial void OnIntervalOnlyWhenResetOrFullChanged(bool value) => AutoSaveIfReady();
+    partial void OnEnableScheduledTimesChanged(bool value) => AutoSaveIfReady();
+    partial void OnScheduledTimesChanged(string value) => AutoSaveIfReady();
+    partial void OnAccountScopeChanged(string value)
+    {
+        OnPropertyChanged(nameof(IsScopeDesktopOnly));
+        OnPropertyChanged(nameof(IsScopeSelected));
+        OnPropertyChanged(nameof(IsScopeAll));
+        RecomputeCandidateEligibility();
+        AutoSaveIfReady();
+    }
+    partial void OnCooldownMinutesChanged(int value) => AutoSaveIfReady();
+    partial void OnAccountStaggerSecondsChanged(int value) => AutoSaveIfReady();
+    partial void OnRequestTimeoutSecondsChanged(int value) => AutoSaveIfReady();
+    partial void OnRefreshQuotaAfterWarmupChanged(bool value) => AutoSaveIfReady();
 
     private void RefreshCliPath()
     {
@@ -366,6 +386,7 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
         if (provider is null)
         {
             IsCliDetected = false;
+            CliStatusShortText = "未初始化";
             CliPathText = "未初始化";
             return;
         }
@@ -379,7 +400,8 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
             void Apply()
             {
                 IsCliDetected = !string.IsNullOrWhiteSpace(exe);
-                CliPathText = IsCliDetected ? exe! : "未检测到 agy.exe（请在「进程代理」手动指定路径）";
+                CliStatusShortText = IsCliDetected ? "agy CLI 已就绪" : "未找到 agy CLI";
+                CliPathText = IsCliDetected ? exe! : "未检测到 agy.exe（请在「进程代理」页手动指定路径）";
             }
 
             var dispatcher = Application.Current?.Dispatcher;
@@ -395,7 +417,7 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
         IsExecuting = st.IsExecuting;
         StatusHeadline = st.IsExecuting
             ? $"正在唤醒：{st.CurrentAccountLabel}"
-            : (st.IsEnabled ? "后台定时唤醒运行中" : "后台定时唤醒未启用");
+            : (st.IsEnabled ? "后台自动唤醒已开启" : "后台自动唤醒未开启");
         StatusSummary = string.IsNullOrWhiteSpace(st.LastSummary) ? "尚未执行" : st.LastSummary;
         NextRunText = st.NextIntervalRunUtc is { } next
             ? next.ToLocalTime().ToString("MM-dd HH:mm")
@@ -422,6 +444,7 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
         }
         OnPropertyChanged(nameof(EligibleCount));
         OnPropertyChanged(nameof(SelectedCount));
+        OnPropertyChanged(nameof(EligibleSummaryText));
     }
 
     private void OnCandidateSelectionChanged(string accountId, bool selected)
@@ -429,7 +452,7 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
         if (selected) _selectedAccountIds.Add(accountId);
         else _selectedAccountIds.Remove(accountId);
         RecomputeCandidateEligibility();
-        MarkDirty();
+        AutoSaveIfReady();
     }
 
     [RelayCommand]
@@ -449,7 +472,6 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
             AntigravityWarmupConfig.ScopeAll => AntigravityWarmupConfig.ScopeAll,
             _ => AntigravityWarmupConfig.ScopeDesktopOnly,
         };
-        MarkDirty();
     }
 
     [RelayCommand]
@@ -460,11 +482,38 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
             && int.TryParse(parts[0], out int interval)
             && int.TryParse(parts[1], out int jitter))
         {
-            IntervalMinutes = interval;
-            JitterMinutes = jitter;
-            EnableIntervalPolling = true;
-            MarkDirty();
+            _suppressAutoSave = true;
+            try
+            {
+                IntervalMinutes = interval;
+                JitterMinutes = jitter;
+                EnableIntervalPolling = true;
+            }
+            finally
+            {
+                _suppressAutoSave = false;
+            }
+            AutoSaveIfReady();
         }
+    }
+
+    [RelayCommand]
+    private void ToggleCustomModelInput()
+    {
+        IsCustomModelInputOpen = !IsCustomModelInputOpen;
+        if (IsCustomModelInputOpen)
+            CustomModelInput = TargetModel;
+    }
+
+    [RelayCommand]
+    private void ApplyCustomModel()
+    {
+        var trimmed = CustomModelInput?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(trimmed)) return;
+        EnsureModelInAvailableList(trimmed);
+        TargetModel = AvailableModels.First(m => string.Equals(m, trimmed, StringComparison.OrdinalIgnoreCase));
+        IsCustomModelInputOpen = false;
+        Toast?.Invoke($"已切换目标模型为：{TargetModel}");
     }
 
     [RelayCommand]
@@ -508,6 +557,7 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasNoCandidates));
         OnPropertyChanged(nameof(EligibleCount));
         OnPropertyChanged(nameof(SelectedCount));
+        OnPropertyChanged(nameof(EligibleSummaryText));
         ReloadHistory();
         if (scheduler is not null)
             ApplySchedulerStatus(scheduler.GetStatus());
@@ -523,24 +573,22 @@ public partial class QuotaWarmupViewModel : ObservableObject, IDisposable
             var models = await AppServices.AntigravityWarmupProvider.DiscoverModelsAsync();
             if (models.Count > 0)
             {
-                string keep = TargetModel;
-                bool prevSuppress = _suppressSaveHint;
-                _suppressSaveHint = true;
+                string keep = string.IsNullOrWhiteSpace(TargetModel)
+                    ? AntigravityWarmupConfig.DefaultTargetModel
+                    : TargetModel.Trim();
+                bool prevSuppress = _suppressAutoSave;
+                _suppressAutoSave = true;
                 try
                 {
                     AvailableModels.Clear();
                     foreach (var m in models)
                         AvailableModels.Add(m);
-                    if (!string.IsNullOrWhiteSpace(keep)
-                        && !AvailableModels.Any(x => string.Equals(x, keep, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        AvailableModels.Insert(0, keep);
-                    }
-                    TargetModel = keep;
+                    EnsureModelInAvailableList(keep);
+                    TargetModel = AvailableModels.First(x => string.Equals(x, keep, StringComparison.OrdinalIgnoreCase));
                 }
                 finally
                 {
-                    _suppressSaveHint = prevSuppress;
+                    _suppressAutoSave = prevSuppress;
                 }
                 Toast?.Invoke($"已识别 {models.Count} 个可用 agy 模型");
             }

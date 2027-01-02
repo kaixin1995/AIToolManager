@@ -172,6 +172,16 @@
                         ToolTip="从 AI-Tool 安全拉取最新的 Codex 账号与配额列表"
                         Command="{Binding Codex.LoadFromAiToolCommand}"/>
             </StackPanel>
+
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                        Visibility="{Binding IsWarmupTab, Converter={StaticResource BoolToVisibility}}">
+                <Button Style="{DynamicResource BtnSecondary}" Content="刷新列表" Margin="0,0,6,0"
+                        ToolTip="刷新候选账号与历史唤醒记录"
+                        Command="{Binding Warmup.RefreshCandidatesCommand}"/>
+                <Button Style="{DynamicResource BtnPrimary}" Content="立即执行一轮"
+                        ToolTip="按当前账号范围立即通过隔离 agy CLI 执行一轮轻量唤醒"
+                        Command="{Binding Warmup.RunRoundNowCommand}"/>
+            </StackPanel>
         </Grid>
 
         <!-- 自动刷新频率快捷控制条（本地模式与 AI-Tool 云端联动模式共用：AI-Tool 模式下仅经服务端刷新，绝不本机直连） -->

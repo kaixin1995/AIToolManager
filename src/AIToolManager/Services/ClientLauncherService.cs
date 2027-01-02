@@ -167,7 +167,7 @@ public static class ClientLauncherService
                     CreateNoWindow = true,
                 };
 
-                foreach (var k in new[] { "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT" })
+                foreach (var k in new[] { "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS", "ANTIGRAVITY_PROJECT_ID", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT" })
                     psi.Environment.Remove(k);
 
                 foreach (var (k, v) in spec.EnvironmentVariables)

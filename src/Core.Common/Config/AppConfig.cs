@@ -15,6 +15,7 @@ public class AppConfig
     public QuickLaunchConfig QuickLaunch { get; set; } = new();
     public AiToolSyncConfig AiToolSync { get; set; } = new();
     public QuotaWarmupConfig QuotaWarmup { get; set; } = new();
+    public ToolUpdatesConfig ToolUpdates { get; set; } = new();
 }
 
 public class AutoRefreshConfig
@@ -303,7 +304,7 @@ public class QuotaWarmupConfig
 /// <summary>Antigravity 定时唤醒（额度预热）配置，通过独立凭证隔离的 agy CLI 执行轻量算术问答。</summary>
 public class AntigravityWarmupConfig
 {
-    public const string DefaultTargetModel = "gemini-4-carbon-low";
+    public const string DefaultTargetModel = "gemini-4-hydrogen-low";
     public const string DefaultScheduledTimes = "08:30, 13:15, 18:00";
     public const string ScopeDesktopOnly = "desktop-only";
     public const string ScopeSelected = "selected";
@@ -402,6 +403,24 @@ public class CodexWarmupConfig
     }
 }
 
+/// <summary>AI 工具安装与版本升级检查配置。</summary>
+public class ToolUpdatesConfig
+{
+    /// <summary>是否在后台低频静默检查各 AI 工具版本更新。</summary>
+    public bool AutoCheckEnabled { get; set; } = true;
+
+    /// <summary>自动检查间隔（小时，范围 1~168，默认 12 小时）。</summary>
+    public int CheckIntervalHours { get; set; } = 12;
+
+    /// <summary>上次完成检查的 UTC 时间（ISO-8601）。</summary>
+    public string? LastCheckedUtc { get; set; }
+
+    public void EnsureNormalized()
+    {
+        CheckIntervalHours = Math.Clamp(CheckIntervalHours <= 0 ? 12 : CheckIntervalHours, 1, 168);
+    }
+}
+
 /// <summary>左侧边栏多品牌快速启动配置（持久化在 config.json，支持自由配置品牌小卡片与启动项数量）。</summary>
 public class QuickLaunchConfig
 {
@@ -494,6 +513,8 @@ public static class ProxyDefaults
         config.AiToolSync ??= new AiToolSyncConfig();
         config.QuotaWarmup ??= new QuotaWarmupConfig();
         config.QuotaWarmup.EnsureNormalized();
+        config.ToolUpdates ??= new ToolUpdatesConfig();
+        config.ToolUpdates.EnsureNormalized();
 
         foreach (var builtin in new[] { BuiltinRules.Antigravity, BuiltinRules.BypassUpdaters })
         {

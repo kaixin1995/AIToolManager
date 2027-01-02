@@ -400,6 +400,8 @@ public static class GoogleApiClientFactory
     private static string? _systemKey;
     private static HttpClient? _proxied;
     private static string? _proxiedKey;
+    private static HttpClient? _download;
+    private static string? _downloadKey;
 
     /// <summary>强制直连客户端（25s 超时，显式禁用代理）。</summary>
     public static HttpClient GetDirect()
@@ -468,6 +470,61 @@ public static class GoogleApiClientFactory
             OutboundProxyMode.Upstream => GetProxied(options.Host, options.Port, options.Username, options.Password, options.Scheme),
             _ => GetSystem(),
         };
+    }
+
+    /// <summary>下载专用长超时客户端（默认 600s，复用相同代理策略，避免大体积安装包在 25s API 超时处中断）。</summary>
+    public static HttpClient GetDownloadClient(OutboundProxyOptions? options, int timeoutMinutes = 10)
+    {
+        int timeoutSeconds = Math.Clamp(timeoutMinutes, 1, 60) * 60;
+        var effective = options ?? OutboundProxyOptions.SystemDefault;
+        IWebProxy? proxy = null;
+        bool useProxy = false;
+        string key;
+
+        switch (effective.Mode)
+        {
+            case OutboundProxyMode.Direct:
+                key = $"direct|{timeoutSeconds}";
+                break;
+            case OutboundProxyMode.Upstream when !string.IsNullOrWhiteSpace(effective.Host) && effective.Port is > 0 and <= 65535:
+            {
+                var normScheme = OutboundProxyOptions.NormalizeScheme(effective.Scheme);
+                var cleanHost = effective.Host.Trim();
+                var uri = new UriBuilder(normScheme, cleanHost, effective.Port).Uri;
+                proxy = BuildWebProxy(uri, effective.Username, effective.Password);
+                useProxy = true;
+                key = $"upstream|{normScheme}://{cleanHost}:{effective.Port}|{effective.Username}|{effective.Password}|{timeoutSeconds}";
+                break;
+            }
+            case OutboundProxyMode.Upstream:
+                key = $"direct|{timeoutSeconds}";
+                break;
+            default:
+            {
+                var sysUri = SystemProxyResolver.ResolveForTarget(GoogleOAuthProbeUri);
+                if (sysUri is not null)
+                {
+                    proxy = BuildWebProxy(sysUri, username: null, password: null);
+                    useProxy = true;
+                    key = $"system|{sysUri.AbsoluteUri}|{timeoutSeconds}";
+                }
+                else
+                {
+                    key = $"system|direct|{timeoutSeconds}";
+                }
+                break;
+            }
+        }
+
+        lock (Gate)
+        {
+            if (_download is null || _downloadKey != key)
+            {
+                _download = Build(proxy, useProxy, timeoutSeconds);
+                _downloadKey = key;
+            }
+            return _download;
+        }
     }
 
     public static HttpClient GetClient(string? proxyHost, int proxyPort, string? username, string? password) =>

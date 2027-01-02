@@ -54,6 +54,13 @@ public partial class SettingsViewModel : ObservableObject
     public event Action<string>? Toast;
     public event Action<string>? ThemeChanged;
 
+    public ToolUpdatesViewModel ToolUpdates { get; } = new();
+
+    public SettingsViewModel()
+    {
+        ToolUpdates.Toast += msg => Toast?.Invoke(msg);
+    }
+
     public bool IsDark => !string.Equals(Theme, "light", StringComparison.OrdinalIgnoreCase);
     public bool IsLight => string.Equals(Theme, "light", StringComparison.OrdinalIgnoreCase);
     public bool IsSelfSystem => string.Equals(SelfProxyMode, SelfProxyModes.System, StringComparison.OrdinalIgnoreCase);
@@ -133,6 +140,8 @@ public partial class SettingsViewModel : ObservableObject
         DataDirectory = Core.Common.Utils.AppPaths.DataDirectory;
         UserAgentOverride = c.UserAgent?.Override ?? "";
         BaselineUserAgent = HubFingerprint.Baseline();
+        ToolUpdates.ReloadFromConfig();
+        _ = ToolUpdates.EnsureLoadedAsync();
 
         var sync = c.AiToolSync ?? new AiToolSyncConfig();
         AiToolSyncEnabled = sync.Enabled;

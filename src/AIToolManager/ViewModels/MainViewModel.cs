@@ -230,6 +230,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             new() { Id = "nav-pricing", Title = "切换到：用量与费用", Category = "导航", Shortcut = "Alt+6", Keywords = "pricing usage 费用 会话", Execute = () => Navigate("pricing") },
             new() { Id = "nav-logs", Title = "切换到：运行日志", Category = "导航", Shortcut = "Alt+7", Keywords = "logs 日志", Execute = () => Navigate("logs") },
             new() { Id = "nav-settings", Title = "切换到：系统设置", Category = "导航", Shortcut = "Alt+8", Keywords = "settings 设置 同步 主题", Execute = () => Navigate("settings") },
+            new() { Id = "act-tool-updates", Title = "检查 AI 工具安装与版本升级", Category = "工具", Shortcut = "", Keywords = "update upgrade install 工具 升级 更新 安装 agy codex claude gemini opencode", Execute = () => { Navigate("settings"); _ = Settings.ToolUpdates.CheckAllCommand.ExecuteAsync(null); } },
             new() { Id = "act-theme", Title = IsDarkTheme ? "切换外观：纯净空气浅色模式" : "切换外观：曜石深色模式", Category = "外观", Shortcut = "Ctrl+Shift+T", Keywords = "theme dark light 主题 深色 浅色", Execute = ToggleTheme },
             new() { Id = "act-drawer", Title = IsDrawerExpanded ? "折叠次级导航抽屉" : "展开次级导航抽屉", Category = "布局", Shortcut = "Ctrl+B", Keywords = "sidebar drawer 侧栏 抽屉 布局", Execute = ToggleDrawer },
             new() { Id = "act-proxy", Title = IsProxyRunning ? "停止进程透明代理" : "启动进程透明代理", Category = "代理", Shortcut = "", Keywords = "proxy start stop 代理 开关", Execute = () => _ = ProxyVm.ToggleAsync() },
@@ -349,6 +350,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Connections.StartProxyHandler = () => ProxyVm.StartAsync();
         Connections.EnsureProxyTargetEnabledHandler = key => ProxyVm.EnsureTargetEnabledForLaunchAsync(key);
         Accounts.Warmup.StartProxyHandler = () => ProxyVm.StartAsync();
+        Settings.ToolUpdates.ToolsInventoryChanged += () => _ = RefreshInstalledClientsAsync(forceRefresh: true);
         Dashboard.RemoteQuotaRefreshRequested += async () =>
         {
             var result = await Accounts.RefreshAllSilentlyAsync();
@@ -745,6 +747,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Accounts.Dispose();
         Connections.Dispose();
         Enhancement.Dispose();
+        Settings.ToolUpdates.Dispose();
         if (_enhancementStatusHandler is not null)
             AppServices.EnhancementStatusChanged -= _enhancementStatusHandler;
         if (AppServices.Proxy is not null)

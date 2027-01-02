@@ -547,6 +547,55 @@
 
     <Style x:Key="Check" TargetType="CheckBox" BasedOn="{StaticResource ToggleSwitch}"/>
 
+    <!-- ===== 标准方形复选框（CheckboxBox：15×15px，圆角 4px，用于多选条件与账号勾选） ===== -->
+    <Style x:Key="CheckboxBox" TargetType="CheckBox">
+        <Setter Property="FontFamily" Value="{StaticResource Font.Sans}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Brush.Content}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="CheckBox">
+                    <Grid Background="Transparent">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="box" Grid.Column="0" Width="15" Height="15" CornerRadius="4"
+                                Background="{DynamicResource Brush.InputBg}"
+                                BorderBrush="{DynamicResource Brush.BorderHover}" BorderThickness="1"
+                                VerticalAlignment="Center">
+                            <Path x:Name="checkMark" Width="9" Height="9" Stretch="Uniform"
+                                  Stroke="#FFFFFF" StrokeThickness="2"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                  Data="M1.5,5.5 L4.5,8.5 L10.5,1.5"
+                                  Visibility="Collapsed"/>
+                        </Border>
+                        <ContentPresenter x:Name="cp" Grid.Column="1" Margin="7,0,0,0" VerticalAlignment="Center"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Content" Value="{x:Null}">
+                            <Setter TargetName="cp" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Brush.Primary}"/>
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="box" Property="Background" Value="{DynamicResource Brush.PrimarySolid}"/>
+                            <Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Brush.PrimarySolid}"/>
+                            <Setter TargetName="checkMark" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Opacity" Value="0.48"/>
+                            <Setter Property="Cursor" Value="Arrow"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- ===== 代理总控电源开关（极简克制扁平开关，去掉厚重拟物阴影与高饱和渐变） ===== -->
     <Style x:Key="BigPowerToggleButton" TargetType="Button">
         <Setter Property="Width" Value="96"/>

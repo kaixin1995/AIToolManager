@@ -17,48 +17,87 @@
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <!-- 顶部子选项卡（Antigravity / Codex 预留） + 主操作按钮 -->
-        <Grid Grid.Row="0" Margin="0,0,0,10">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <WrapPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
-                <Border Background="{DynamicResource Brush.Elevated}" BorderBrush="{DynamicResource Brush.Border}"
-                        BorderThickness="1" CornerRadius="7" Padding="2" VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal">
-                        <RadioButton Style="{DynamicResource SegmentTab}" GroupName="warmupProvider" Content="Antigravity (agy CLI)"
-                                     Padding="10,3.5" FontSize="11.5"
-                                     IsChecked="{Binding IsAntigravitySubTab, Mode=OneWay}"
-                                     Command="{Binding SwitchSubTabCommand}" CommandParameter="antigravity"/>
-                        <RadioButton Style="{DynamicResource SegmentTab}" GroupName="warmupProvider" Content="Codex (预留)"
-                                     Padding="10,3.5" FontSize="11.5"
-                                     IsChecked="{Binding IsCodexSubTab, Mode=OneWay}"
-                                     Command="{Binding SwitchSubTabCommand}" CommandParameter="codex"/>
+        <!-- 顶部紧凑状态栏（总开关 + 平台切换 + 下次排期 + CLI 状态，所有改动即时自动保存） -->
+        <Border Grid.Row="0" Style="{DynamicResource CardInset}" Padding="12,8" Margin="0,0,0,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <WrapPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
+                    <Border Background="{DynamicResource Brush.Base}" BorderBrush="{DynamicResource Brush.Border}"
+                            BorderThickness="1" CornerRadius="6" Padding="2" Margin="0,2,10,2" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="warmupProvider" Content="Antigravity"
+                                         Padding="8,2.5" FontSize="11"
+                                         IsChecked="{Binding IsAntigravitySubTab, Mode=OneWay}"
+                                         Command="{Binding SwitchSubTabCommand}" CommandParameter="antigravity"/>
+                            <RadioButton Style="{DynamicResource SegmentTab}" GroupName="warmupProvider" Content="Codex (预留)"
+                                         Padding="8,2.5" FontSize="11"
+                                         IsChecked="{Binding IsCodexSubTab, Mode=OneWay}"
+                                         Command="{Binding SwitchSubTabCommand}" CommandParameter="codex"/>
+                        </StackPanel>
+                    </Border>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,2,10,2"
+                                Visibility="{Binding IsAntigravitySubTab, Converter={StaticResource BoolToVis}}">
+                        <Ellipse Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center">
+                            <Ellipse.Style>
+                                <Style TargetType="Ellipse">
+                                    <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Enabled}" Value="True">
+                                            <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsExecuting}" Value="True">
+                                            <Setter Property="Fill" Value="{DynamicResource Brush.Primary}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Ellipse.Style>
+                        </Ellipse>
+                        <TextBlock Text="{Binding StatusHeadline}" Style="{DynamicResource TextBase}" FontSize="11.5"
+                                   FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <CheckBox Style="{DynamicResource ToggleSwitch}" IsChecked="{Binding Enabled}"
+                                  ToolTip="开启或关闭后台自动定时唤醒（改动立即自动保存）"/>
                     </StackPanel>
-                </Border>
-                <Border Style="{DynamicResource BadgeInfo}" Margin="8,2,0,2" VerticalAlignment="Center"
-                        Visibility="{Binding IsAntigravitySubTab, Converter={StaticResource BoolToVis}}"
-                        ToolTip="每次唤醒均通过 AGY_ADC_AUTH=1 与独立 USERPROFILE 运行，绝不修改桌面版 Windows 凭据管理器与 ~/.gemini/">
-                    <TextBlock Style="{DynamicResource BadgeText}" Text="凭据物理隔离" Foreground="{DynamicResource Brush.Primary}"/>
-                </Border>
-                <Border Style="{DynamicResource BadgeWarning}" Margin="6,2,0,2" VerticalAlignment="Center"
-                        Visibility="{Binding HasUnsavedChanges, Converter={StaticResource BoolToVis}}">
-                    <TextBlock Style="{DynamicResource BadgeText}" Text="未保存修改" Foreground="{DynamicResource Brush.Warning}"/>
-                </Border>
-            </WrapPanel>
+                </WrapPanel>
 
-            <WrapPanel Grid.Column="1" VerticalAlignment="Center"
-                       Visibility="{Binding IsAntigravitySubTab, Converter={StaticResource BoolToVis}}">
-                <Button Style="{DynamicResource BtnSecondary}" Content="刷新列表" Margin="0,0,6,0"
-                        Command="{Binding RefreshCandidatesCommand}"/>
-                <Button Style="{DynamicResource BtnSecondary}" Content="保存配置" Margin="0,0,6,0"
-                        Command="{Binding SaveConfigCommand}"/>
-                <Button Style="{DynamicResource BtnPrimary}" Content="立即执行一轮"
-                        ToolTip="按当前账号范围立即通过独立 agy CLI 执行一轮轻量唤醒"
-                        Command="{Binding RunRoundNowCommand}"/>
-            </WrapPanel>
-        </Grid>
+                <WrapPanel Grid.Column="1" VerticalAlignment="Center"
+                           Visibility="{Binding IsAntigravitySubTab, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Style="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center" Margin="0,2,10,2">
+                        <Run Text="下次轮询 "/>
+                        <Run Text="{Binding NextRunText, Mode=OneWay}" FontFamily="{StaticResource Font.Mono}" Foreground="{DynamicResource Brush.Content}"/>
+                    </TextBlock>
+                    <TextBlock Text="{Binding StatsText}" Style="{DynamicResource TextMonoMetric}" FontSize="11"
+                               Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center" Margin="0,2,10,2"/>
+                    <Border CornerRadius="10" Padding="7,2" VerticalAlignment="Center" Margin="0,2,0,2"
+                            ToolTip="{Binding CliPathText}">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="{DynamicResource Brush.WarningSoft}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsCliDetected}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource Brush.SuccessSoft}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <TextBlock Text="{Binding CliStatusShortText}" FontSize="10.5" FontWeight="SemiBold">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsCliDetected}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource Brush.Success}"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Border>
+                </WrapPanel>
+            </Grid>
+        </Border>
 
         <!-- Codex 预留占位 -->
         <Border Grid.Row="1" Style="{DynamicResource DotCanvasSurface}"
@@ -81,112 +120,91 @@
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                       Visibility="{Binding IsAntigravitySubTab, Converter={StaticResource BoolToVis}}">
             <StackPanel Margin="0,0,2,8">
-                <!-- 1. 状态总览卡片 -->
-                <Border Style="{DynamicResource CardInset}" Padding="14,10" Margin="0,0,0,10">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0" Margin="0,0,12,0">
-                            <WrapPanel VerticalAlignment="Center">
-                                <Ellipse Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center">
-                                    <Ellipse.Style>
-                                        <Style TargetType="Ellipse">
-                                            <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding Enabled}" Value="True">
-                                                    <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
-                                                </DataTrigger>
-                                                <DataTrigger Binding="{Binding IsExecuting}" Value="True">
-                                                    <Setter Property="Fill" Value="{DynamicResource Brush.Primary}"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Ellipse.Style>
-                                </Ellipse>
-                                <TextBlock Text="{Binding StatusHeadline}" Style="{DynamicResource TextBase}" FontWeight="SemiBold" Margin="0,0,10,0"/>
-                                <TextBlock Text="{Binding StatsText}" Style="{DynamicResource TextMonoMetric}" FontSize="11"
-                                           Foreground="{DynamicResource Brush.ContentSub}" VerticalAlignment="Center"/>
-                            </WrapPanel>
-                            <TextBlock Text="{Binding StatusSummary}" Style="{DynamicResource TextMuted}" Margin="14,4,0,0"
-                                       TextTrimming="CharacterEllipsis" ToolTip="{Binding StatusSummary}"/>
-                            <TextBlock Style="{DynamicResource TextMuted}" FontSize="10.5" Margin="14,3,0,0" TextTrimming="CharacterEllipsis"
-                                       ToolTip="{Binding CliPathText}">
-                                <Run Text="CLI 路径："/>
-                                <Run Text="{Binding CliPathText, Mode=OneWay}" FontFamily="{StaticResource Font.Mono}"/>
-                            </TextBlock>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
-                            <TextBlock Text="下次周期轮询" Style="{DynamicResource TextMuted}" FontSize="10.5" HorizontalAlignment="Right"/>
-                            <TextBlock Text="{Binding NextRunText}" Style="{DynamicResource TextMonoMetric}" FontSize="12.5"
-                                       HorizontalAlignment="Right" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </Grid>
-                </Border>
 
-                <!-- 2. 策略与模型配置 -->
-                <Border Style="{DynamicResource Card}" Margin="0,0,0,10">
+                <!-- 卡片 1：唤醒策略（Linear / Vercel 高密度对齐行，改动即时自动保存） -->
+                <Border Style="{DynamicResource Card}" Padding="14,6,14,8" Margin="0,0,0,10">
                     <StackPanel>
-                        <Grid Margin="0,0,0,10">
+                        <!-- 行 1：目标模型 -->
+                        <Grid Margin="0,8,0,10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                <TextBlock Text="唤醒策略与模型" Style="{DynamicResource TextSection}"/>
-                                <TextBlock Text="发送极简随机数字加减问答（无工具调用）以启动新周期计时，桌面版运行中完全不受干扰。"
-                                           Style="{DynamicResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock Text="目标模型" Style="{DynamicResource TextBase}" FontWeight="SemiBold"/>
+                                <TextBlock Text="每次唤醒发送极简随机数字加减问答（无工具调用），建议选择低开销模型。"
+                                           Style="{DynamicResource TextMuted}" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
-                                <TextBlock Text="启用后台唤醒" Style="{DynamicResource TextBase}" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <CheckBox Style="{DynamicResource ToggleSwitch}" IsChecked="{Binding Enabled}"/>
-                            </StackPanel>
+                            <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+                                <ComboBox Style="{DynamicResource Select}" Width="216" Margin="0,2,6,2"
+                                          ItemsSource="{Binding AvailableModels}"
+                                          SelectedItem="{Binding TargetModel, Mode=TwoWay}"/>
+                                <Button Style="{DynamicResource BtnCompact}" Content="探测模型" Margin="0,2,2,2"
+                                        ToolTip="通过隔离凭证执行 agy --no-server models 自动识别可用模型"
+                                        Command="{Binding DetectModelsCommand}"/>
+                                <Button Style="{DynamicResource BtnGhost}" Content="自定义" Margin="0,2,0,2"
+                                        Command="{Binding ToggleCustomModelInputCommand}"/>
+                            </WrapPanel>
                         </Grid>
 
-                        <!-- 模型选择 -->
-                        <Grid Margin="0,0,0,10">
+                        <!-- 可选内联自定义模型输入框 -->
+                        <Grid Margin="0,0,0,10" Visibility="{Binding IsCustomModelInputOpen, Converter={StaticResource BoolToVis}}">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="92"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="目标模型" Style="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
-                            <ComboBox Grid.Column="1" Style="{DynamicResource Select}" IsEditable="True" Height="30"
-                                      ItemsSource="{Binding AvailableModels}"
-                                      Text="{Binding TargetModel, UpdateSourceTrigger=PropertyChanged}"/>
-                            <Button Grid.Column="2" Style="{DynamicResource BtnSecondary}" Content="探测模型" Margin="8,0,0,0"
-                                    ToolTip="通过隔离凭证执行 agy models 自动识别当前账号可用模型"
-                                    Command="{Binding DetectModelsCommand}"/>
+                            <TextBox Grid.Column="0" Style="{DynamicResource InputMono}" Height="28" Padding="8,4"
+                                     Tag="输入完整模型 ID（例如 gemini-4-hydrogen-low）"
+                                     Text="{Binding CustomModelInput, UpdateSourceTrigger=PropertyChanged}"/>
+                            <Button Grid.Column="1" Style="{DynamicResource BtnPrimaryCompact}" Content="使用此模型" Margin="8,0,0,0"
+                                    Command="{Binding ApplyCustomModelCommand}"/>
                         </Grid>
 
-                        <!-- 触发条件 -->
-                        <Border Style="{DynamicResource CardInset}" Padding="12,10" Margin="0,0,0,10">
-                            <StackPanel>
-                                <WrapPanel Margin="0,0,0,8">
-                                    <CheckBox Style="{DynamicResource Check}" Content="周限额重置 / 满额时自动唤醒" Margin="0,0,18,4"
-                                              IsChecked="{Binding TriggerOnWeeklyReset}"/>
-                                    <CheckBox Style="{DynamicResource Check}" Content="5H 限额重置 / 满额时自动唤醒" Margin="0,0,18,4"
-                                              IsChecked="{Binding TriggerOnFiveHourReset}"/>
-                                    <CheckBox Style="{DynamicResource Check}" Content="唤醒后自动刷新额度" Margin="0,0,0,4"
-                                              IsChecked="{Binding RefreshQuotaAfterWarmup}"/>
-                                </WrapPanel>
+                        <Rectangle Height="1" Fill="{DynamicResource Brush.Divider}"/>
 
-                                <Rectangle Height="1" Fill="{DynamicResource Brush.Divider}" Margin="0,2,0,8"/>
+                        <!-- 行 2：限额重置自动唤醒 -->
+                        <Grid Margin="0,10,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock Text="限额重置触发" Style="{DynamicResource TextBase}" FontWeight="SemiBold"/>
+                                <TextBlock Text="检测到额度窗口重置或恢复满额时自动触发一次唤醒。"
+                                           Style="{DynamicResource TextMuted}" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+                                <CheckBox Style="{DynamicResource CheckboxBox}" Content="周限额重置" Margin="0,2,14,2"
+                                          IsChecked="{Binding TriggerOnWeeklyReset}"/>
+                                <CheckBox Style="{DynamicResource CheckboxBox}" Content="5H 限额重置" Margin="0,2,14,2"
+                                          IsChecked="{Binding TriggerOnFiveHourReset}"/>
+                                <CheckBox Style="{DynamicResource CheckboxBox}" Content="唤醒后自动刷额" Margin="0,2,0,2"
+                                          IsChecked="{Binding RefreshQuotaAfterWarmup}"/>
+                            </WrapPanel>
+                        </Grid>
 
-                                <!-- 周期轮询 -->
-                                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,6">
-                                    <CheckBox Style="{DynamicResource Check}" Content="周期轮询" Margin="0,2,12,2" VerticalAlignment="Center"
-                                              IsChecked="{Binding EnableIntervalPolling}"/>
-                                    <TextBlock Text="基础" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,2,4,2"/>
-                                    <TextBox Style="{DynamicResource InputMono}" Width="56" Height="26" Padding="6,2"
-                                             Text="{Binding IntervalMinutes, UpdateSourceTrigger=LostFocus}" Margin="0,2,4,2"/>
-                                    <TextBlock Text="分 + 随机" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,2,4,2"/>
-                                    <TextBox Style="{DynamicResource InputMono}" Width="46" Height="26" Padding="6,2"
-                                             Text="{Binding JitterMinutes, UpdateSourceTrigger=LostFocus}" Margin="0,2,4,2"/>
-                                    <TextBlock Text="分" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,2,10,2"/>
+                        <Rectangle Height="1" Fill="{DynamicResource Brush.Divider}"/>
+
+                        <!-- 行 3：周期轮询 -->
+                        <StackPanel Margin="0,10,0,10">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="周期轮询" Style="{DynamicResource TextBase}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="按固定基础间隔叠加随机抖动定时轮询，默认 4 小时 30~40 分钟一轮。"
+                                               Style="{DynamicResource TextMuted}" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <CheckBox Grid.Column="1" Style="{DynamicResource ToggleSwitch}" VerticalAlignment="Center"
+                                          IsChecked="{Binding EnableIntervalPolling}"/>
+                            </Grid>
+                            <Border Style="{DynamicResource CardInset}" Padding="10,7" Margin="0,8,0,0"
+                                    Visibility="{Binding EnableIntervalPolling, Converter={StaticResource BoolToVis}}">
+                                <WrapPanel VerticalAlignment="Center">
                                     <Border Background="{DynamicResource Brush.Base}" BorderBrush="{DynamicResource Brush.Border}"
-                                            BorderThickness="1" CornerRadius="6" Padding="2" Margin="0,2,0,2">
+                                            BorderThickness="1" CornerRadius="6" Padding="2" Margin="0,2,12,2">
                                         <StackPanel Orientation="Horizontal">
                                             <RadioButton Style="{DynamicResource SegmentTab}" GroupName="warmupIntervalPreset" Content="4h30~40" Padding="7,2.5" FontSize="10.5"
                                                          IsChecked="{Binding IntervalPresetKey, Converter={StaticResource StrEq}, ConverterParameter=270:10, Mode=OneWay}"
@@ -202,50 +220,78 @@
                                                          Command="{Binding ApplyIntervalPresetCommand}" CommandParameter="1440:20"/>
                                         </StackPanel>
                                     </Border>
-                                </WrapPanel>
-                                <CheckBox Style="{DynamicResource Check}" Content="周期轮询仅在账号额度满额/重置（≥99%）时发送请求"
-                                          Margin="22,0,0,8" IsChecked="{Binding IntervalOnlyWhenResetOrFull}"/>
-
-                                <!-- 每日定时 -->
-                                <Grid Margin="0,0,0,8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <CheckBox Grid.Column="0" Style="{DynamicResource Check}" Content="每日定时（HH:mm 逗号分隔）"
-                                              VerticalAlignment="Center" Margin="0,0,10,0"
-                                              IsChecked="{Binding EnableScheduledTimes}"/>
-                                    <TextBox Grid.Column="1" Style="{DynamicResource InputMono}" Height="28" Padding="8,4"
-                                             Text="{Binding ScheduledTimes, UpdateSourceTrigger=PropertyChanged}"
-                                             Tag="08:30, 13:15, 18:00"/>
-                                </Grid>
-
-                                <!-- 保护参数 -->
-                                <WrapPanel VerticalAlignment="Center">
-                                    <TextBlock Text="同号冷却" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,2,4,2"/>
-                                    <TextBox Style="{DynamicResource InputMono}" Width="50" Height="26" Padding="6,2"
-                                             Text="{Binding CooldownMinutes, UpdateSourceTrigger=LostFocus}" Margin="0,2,3,2"/>
+                                    <TextBlock Text="基础" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,2,4,2"/>
+                                    <TextBox Style="{DynamicResource InputMono}" Width="54" MinHeight="26" Height="26" Padding="6,2"
+                                             Text="{Binding IntervalMinutes, UpdateSourceTrigger=LostFocus}" Margin="0,2,4,2"/>
+                                    <TextBlock Text="分 + 随机" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,2,4,2"/>
+                                    <TextBox Style="{DynamicResource InputMono}" Width="44" MinHeight="26" Height="26" Padding="6,2"
+                                             Text="{Binding JitterMinutes, UpdateSourceTrigger=LostFocus}" Margin="0,2,4,2"/>
                                     <TextBlock Text="分" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,2,14,2"/>
-
-                                    <TextBlock Text="多号错峰" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,2,4,2"/>
-                                    <TextBox Style="{DynamicResource InputMono}" Width="50" Height="26" Padding="6,2"
-                                             Text="{Binding AccountStaggerSeconds, UpdateSourceTrigger=LostFocus}" Margin="0,2,3,2"/>
-                                    <TextBlock Text="秒" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,2,14,2"/>
-
-                                    <TextBlock Text="单次超时" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,2,4,2"/>
-                                    <TextBox Style="{DynamicResource InputMono}" Width="50" Height="26" Padding="6,2"
-                                             Text="{Binding RequestTimeoutSeconds, UpdateSourceTrigger=LostFocus}" Margin="0,2,3,2"/>
-                                    <TextBlock Text="秒" Style="{DynamicResource TextMuted}" VerticalAlignment="Center" Margin="0,2,0,2"/>
+                                    <CheckBox Style="{DynamicResource CheckboxBox}" Content="仅满额/重置时触发" Margin="0,2,0,2"
+                                              IsChecked="{Binding IntervalOnlyWhenResetOrFull}"/>
                                 </WrapPanel>
-                            </StackPanel>
-                        </Border>
+                            </Border>
+                        </StackPanel>
+
+                        <Rectangle Height="1" Fill="{DynamicResource Brush.Divider}"/>
+
+                        <!-- 行 4：每日定时 -->
+                        <StackPanel Margin="0,10,0,10">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="每日固定定时" Style="{DynamicResource TextBase}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="在每天指定的本地时间点（HH:mm，逗号分隔）执行一轮唤醒。"
+                                               Style="{DynamicResource TextMuted}" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
+                                <CheckBox Grid.Column="1" Style="{DynamicResource ToggleSwitch}" VerticalAlignment="Center"
+                                          IsChecked="{Binding EnableScheduledTimes}"/>
+                            </Grid>
+                            <TextBox Style="{DynamicResource InputMono}" Height="28" MinHeight="28" Padding="8,4" Margin="0,8,0,0"
+                                     Visibility="{Binding EnableScheduledTimes, Converter={StaticResource BoolToVis}}"
+                                     Text="{Binding ScheduledTimes, UpdateSourceTrigger=LostFocus}"
+                                     Tag="08:30, 13:15, 18:00"/>
+                        </StackPanel>
+
+                        <Rectangle Height="1" Fill="{DynamicResource Brush.Divider}"/>
+
+                        <!-- 行 5：风控保护参数 + 隔离标识 -->
+                        <Grid Margin="0,8,0,4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <WrapPanel Grid.Column="0" VerticalAlignment="Center">
+                                <TextBlock Text="同号冷却" Style="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center" Margin="0,2,4,2"/>
+                                <TextBox Style="{DynamicResource InputMono}" Width="48" MinHeight="24" Height="24" Padding="5,1" FontSize="11"
+                                         Text="{Binding CooldownMinutes, UpdateSourceTrigger=LostFocus}" Margin="0,2,3,2"/>
+                                <TextBlock Text="分" Style="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center" Margin="0,2,12,2"/>
+
+                                <TextBlock Text="多号错峰" Style="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center" Margin="0,2,4,2"/>
+                                <TextBox Style="{DynamicResource InputMono}" Width="48" MinHeight="24" Height="24" Padding="5,1" FontSize="11"
+                                         Text="{Binding AccountStaggerSeconds, UpdateSourceTrigger=LostFocus}" Margin="0,2,3,2"/>
+                                <TextBlock Text="秒" Style="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center" Margin="0,2,12,2"/>
+
+                                <TextBlock Text="单次超时" Style="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center" Margin="0,2,4,2"/>
+                                <TextBox Style="{DynamicResource InputMono}" Width="48" MinHeight="24" Height="24" Padding="5,1" FontSize="11"
+                                         Text="{Binding RequestTimeoutSeconds, UpdateSourceTrigger=LostFocus}" Margin="0,2,3,2"/>
+                                <TextBlock Text="秒" Style="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center" Margin="0,2,0,2"/>
+                            </WrapPanel>
+                            <Border Grid.Column="1" Style="{DynamicResource BadgeInfo}" VerticalAlignment="Center" Margin="8,2,0,2"
+                                    ToolTip="每次唤醒使用 AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 与独立 USERPROFILE，绝不修改桌面版 Windows 凭据管理器与 ~/.gemini/">
+                                <TextBlock Style="{DynamicResource BadgeText}" FontSize="10" Text="凭据物理隔离" Foreground="{DynamicResource Brush.Primary}"/>
+                            </Border>
+                        </Grid>
                     </StackPanel>
                 </Border>
 
-                <!-- 3. 候选账号范围与独立 CLI -->
+                <!-- 卡片 2：目标账号与独立 CLI -->
                 <Border Style="{DynamicResource Card}" Margin="0,0,0,10">
                     <StackPanel>
-                        <Grid Margin="0,0,0,8">
+                        <Grid Margin="0,0,0,10">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
@@ -254,14 +300,11 @@
                                 <WrapPanel VerticalAlignment="Center">
                                     <TextBlock Text="目标账号与独立 CLI" Style="{DynamicResource TextSection}" Margin="0,0,8,0"/>
                                     <Border Style="{DynamicResource BadgeInfo}" VerticalAlignment="Center">
-                                        <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Primary}">
-                                            <Run Text="本轮命中 "/>
-                                            <Run Text="{Binding EligibleCount, Mode=OneWay}"/>
-                                        </TextBlock>
+                                        <TextBlock Style="{DynamicResource BadgeText}" Text="{Binding EligibleSummaryText}" Foreground="{DynamicResource Brush.Primary}"/>
                                     </Border>
                                 </WrapPanel>
-                                <TextBlock Text="默认跳过 AI-Tool 代理池启用账号以防双 IP 并发；可点击任意账号的「独立 CLI」单独打开隔离终端。"
-                                           Style="{DynamicResource TextMuted}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                                <TextBlock Text="默认跳过 AI-Tool 代理池运行中账号；点「独立 CLI」可单独打开不干扰桌面版的终端。"
+                                           Style="{DynamicResource TextMuted}" FontSize="11" Margin="0,2,0,0" TextWrapping="Wrap"/>
                             </StackPanel>
                             <Border Grid.Column="1" Background="{DynamicResource Brush.Elevated}" BorderBrush="{DynamicResource Brush.Border}"
                                     BorderThickness="1" CornerRadius="7" Padding="2" VerticalAlignment="Center">
@@ -269,7 +312,7 @@
                                     <RadioButton Style="{DynamicResource SegmentTab}" GroupName="warmupScope" Content="桌面独占" Padding="8,3" FontSize="11"
                                                  IsChecked="{Binding IsScopeDesktopOnly, Mode=OneWay}"
                                                  Command="{Binding SetAccountScopeCommand}" CommandParameter="desktop-only"/>
-                                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="warmupScope" Content="仅勾选" Padding="8,3" FontSize="11"
+                                    <RadioButton Style="{DynamicResource SegmentTab}" GroupName="warmupScope" Content="自定义勾选" Padding="8,3" FontSize="11"
                                                  IsChecked="{Binding IsScopeSelected, Mode=OneWay}"
                                                  Command="{Binding SetAccountScopeCommand}" CommandParameter="selected"/>
                                     <RadioButton Style="{DynamicResource SegmentTab}" GroupName="warmupScope" Content="全部健康" Padding="8,3" FontSize="11"
@@ -281,7 +324,7 @@
 
                         <Border Style="{DynamicResource CardInset}" Padding="14,16"
                                 Visibility="{Binding HasNoCandidates, Converter={StaticResource BoolToVis}}">
-                            <TextBlock Text="暂无候选账号（点击右上角「刷新列表」加载本地或 AI-Tool 托管账号）"
+                            <TextBlock Text="暂无候选账号（请点击右上角「刷新列表」加载）"
                                        Style="{DynamicResource TextMuted}" HorizontalAlignment="Center"/>
                         </Border>
 
@@ -289,7 +332,7 @@
                                       Visibility="{Binding HasCandidates, Converter={StaticResource BoolToVis}}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Style="{DynamicResource CardInset}" Padding="10,7" Margin="0,0,0,6">
+                                    <Border Style="{DynamicResource CardInset}" Padding="10,8" Margin="0,0,0,6">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto"/>
@@ -297,8 +340,30 @@
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
 
-                                            <CheckBox Grid.Column="0" Style="{DynamicResource Check}" VerticalAlignment="Center" Margin="0,0,8,0"
-                                                      IsChecked="{Binding IsSelected}" ToolTip="在「仅勾选」范围下纳入自动唤醒"/>
+                                            <!-- 自定义勾选模式显示标准复选框；其他模式显示命中状态点（杜绝每行一个大开关的噪音） -->
+                                            <Grid Grid.Column="0" Width="22" VerticalAlignment="Center" Margin="0,0,6,0">
+                                                <CheckBox Style="{DynamicResource CheckboxBox}" HorizontalAlignment="Center"
+                                                          IsChecked="{Binding IsSelected}"
+                                                          Visibility="{Binding DataContext.IsScopeSelected, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource BoolToVis}}"
+                                                          ToolTip="勾选后纳入自动唤醒"/>
+                                                <Ellipse Width="7" Height="7" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                         ToolTip="{Binding EligibilityDotTooltip}">
+                                                    <Ellipse.Style>
+                                                        <Style TargetType="Ellipse">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsEligibleInCurrentScope}" Value="True">
+                                                                    <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding DataContext.IsScopeSelected, RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Ellipse.Style>
+                                                </Ellipse>
+                                            </Grid>
 
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
                                                 <WrapPanel VerticalAlignment="Center">
@@ -326,6 +391,11 @@
                                                         <TextBlock Style="{DynamicResource BadgeText}" FontSize="9.5" Text="{Binding IsolationBadgeText}"
                                                                    Foreground="{DynamicResource Brush.Error}"/>
                                                     </Border>
+                                                    <Border Style="{DynamicResource BadgeMuted}" Padding="5,1" Margin="0,0,5,0"
+                                                            Visibility="{Binding IsSkippedInCurrentScope, Converter={StaticResource BoolToVis}}">
+                                                        <TextBlock Style="{DynamicResource BadgeText}" FontSize="9.5" Text="本轮跳过"
+                                                                   Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                                    </Border>
                                                 </WrapPanel>
                                                 <WrapPanel Margin="0,3,0,0">
                                                     <TextBlock Text="{Binding Email}" Style="{DynamicResource TextMuted}" FontSize="11"
@@ -351,7 +421,7 @@
                                             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                                 <Button Style="{DynamicResource BtnCompact}" Content="独立 CLI" Margin="0,0,6,0"
                                                         IsEnabled="{Binding IsHealthy}"
-                                                        ToolTip="使用该账号专属隔离凭证打开独立的 agy CLI 终端，绝不覆盖桌面版登录态"
+                                                        ToolTip="使用该账号专属隔离文件令牌打开独立的 agy CLI 终端，绝不覆盖桌面版登录态"
                                                         Command="{Binding DataContext.OpenIsolatedCliCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                                                         CommandParameter="{Binding}"/>
                                                 <Button Style="{DynamicResource BtnPrimaryCompact}" Content="单次唤醒"
@@ -368,7 +438,7 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 4. 最近执行记录 -->
+                <!-- 卡片 3：最近唤醒记录 -->
                 <Border Style="{DynamicResource Card}">
                     <StackPanel>
                         <Grid Margin="0,0,0,8">
@@ -391,7 +461,7 @@
                                       Visibility="{Binding HasHistory, Converter={StaticResource BoolToVis}}">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Padding="8,6" BorderBrush="{DynamicResource Brush.Divider}" BorderThickness="0,0,0,1"
+                                    <Border Padding="8,7" BorderBrush="{DynamicResource Brush.Divider}" BorderThickness="0,0,0,1"
                                             ToolTip="{Binding TooltipText}">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
@@ -410,7 +480,7 @@
                                                                Foreground="{DynamicResource Brush.ContentSub}" TextTrimming="CharacterEllipsis" MaxWidth="180" VerticalAlignment="Center"/>
                                                 </WrapPanel>
                                                 <TextBlock Text="{Binding DetailText}" Style="{DynamicResource TextMuted}" FontSize="11"
-                                                           TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                                           TextWrapping="Wrap" Margin="0,2,0,0"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                                 <TextBlock Text="{Binding DurationText}" FontFamily="{StaticResource Font.Mono}" FontSize="10.5"

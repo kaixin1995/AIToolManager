@@ -722,13 +722,32 @@ public class EnhancementAppTests
             AppTestHost.RunOnUi(() =>
             {
                 var view = (FrameworkElement)window.Content;
+                window.UpdateLayout();
+
+                // 模型下拉框必须是非可编辑 Select 且 SelectedItem 与 vm.TargetModel 精确同步（防止再次空白无法选中）
+                var combo = Descendants(view).OfType<ComboBox>().Single();
+                Assert.False(combo.IsEditable);
+                Assert.Equal(vm.TargetModel, combo.SelectedItem);
+                Assert.False(string.IsNullOrWhiteSpace(vm.TargetModel));
+                string altModel = vm.AvailableModels.First(m => !string.Equals(m, vm.TargetModel, StringComparison.Ordinal));
+                combo.SelectedItem = altModel;
+                Assert.Equal(altModel, vm.TargetModel);
+
                 foreach (var (w, h) in new[] { (720.0, 640.0), (960.0, 720.0) })
                 {
                     window.Width = w;
                     window.Height = h;
-                    window.UpdateLayout();
                     string size = $"{w:0}×{h:0}";
-                    CollectTextProblems(Descendants(view).OfType<TextBlock>(), view, size, "accounts/warmup", problems);
+
+                    vm.SetAccountScopeCommand.Execute("desktop-only");
+                    vm.EnableScheduledTimes = false;
+                    window.UpdateLayout();
+                    CollectTextProblems(Descendants(view).OfType<TextBlock>(), view, size, "accounts/warmup-desktop", problems);
+
+                    vm.SetAccountScopeCommand.Execute("selected");
+                    vm.EnableScheduledTimes = true;
+                    window.UpdateLayout();
+                    CollectTextProblems(Descendants(view).OfType<TextBlock>(), view, size, "accounts/warmup-selected", problems);
                 }
 
                 // 切到 Codex 预留子页签也检查一次
@@ -743,6 +762,98 @@ public class EnhancementAppTests
             {
                 window.Close();
                 vm.Dispose();
+            });
+        }
+
+        Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+    }
+
+    [Fact]
+    public void Settings_tool_updates_card_and_dashboard_banner_render_without_clipping()
+    {
+        var problems = new List<string>();
+        var sampleSnapshots = new List<Core.Common.Tools.AiToolStatusSnapshot>
+        {
+            new(
+                "codex-cli",
+                Core.Common.Tools.AiToolCatalog.All.First(d => d.Id == "codex-cli"),
+                true, @"C:\Users\Demo\AppData\Roaming\npm\codex.cmd",
+                "0.172.0", "0.180.0", "2027-01-01",
+                "https://github.com/openai/codex/releases",
+                "https://github.com/openai/codex",
+                true, "npm", null, DateTimeOffset.UtcNow),
+            new(
+                "agy-cli",
+                Core.Common.Tools.AiToolCatalog.All.First(d => d.Id == "agy-cli"),
+                true, @"C:\Users\Demo\AppData\Local\agy\bin\agy.exe",
+                "1.6.7", "1.6.7", "2026-12-31",
+                "https://antigravity.google/docs/changelog/?tab=cli",
+                "https://antigravity.google/docs/getting-started/?tab=cli",
+                false, "官方 CLI", null, DateTimeOffset.UtcNow),
+        };
+
+        var settingsVm = AppTestHost.RunOnUi(() =>
+        {
+            var vm = new SettingsViewModel();
+            vm.ToolUpdates.ApplySnapshots(sampleSnapshots);
+            vm.ToolUpdates.ShowLogConsole = true;
+            vm.ToolUpdates.ConsoleLogText = "[proxy] 已注入出站代理：http://127.0.0.1:27890\n[run] npm install -g @openai/codex@latest";
+            return vm;
+        });
+
+        var dashboardVm = AppTestHost.RunOnUi(() =>
+        {
+            var vm = new DashboardViewModel();
+            vm.ApplyToolUpdatesBanner(sampleSnapshots);
+            Assert.True(vm.HasToolUpdatesBanner);
+            return vm;
+        });
+
+        var win = AppTestHost.RunOnUi(() =>
+        {
+            var w = new Window
+            {
+                Width = 1040,
+                Height = 680,
+                WindowStartupLocation = WindowStartupLocation.Manual,
+                Left = -20000,
+                Top = -20000,
+                ShowInTaskbar = false,
+                ShowActivated = false,
+            };
+            w.Show();
+            return w;
+        });
+
+        try
+        {
+            AppTestHost.RunOnUi(() =>
+            {
+                var settingsView = new SettingsView { DataContext = settingsVm };
+                win.Content = settingsView;
+                foreach (var (w, h) in new[] { (760.0, 620.0), (1040.0, 680.0) })
+                {
+                    win.Width = w;
+                    win.Height = h;
+                    win.UpdateLayout();
+                    CollectTextProblems(Descendants(settingsView).OfType<TextBlock>(), settingsView, $"{w:0}×{h:0}", "settings/tool-updates", problems);
+                }
+
+                var dashView = new DashboardView { DataContext = dashboardVm };
+                win.Content = dashView;
+                win.Width = 760;
+                win.Height = 620;
+                win.UpdateLayout();
+                CollectTextProblems(Descendants(dashView).OfType<TextBlock>(), dashView, "760×620", "dashboard/tool-banner", problems);
+            });
+        }
+        finally
+        {
+            AppTestHost.RunOnUi(() =>
+            {
+                win.Close();
+                settingsVm.ToolUpdates.Dispose();
+                dashboardVm.Dispose();
             });
         }
 

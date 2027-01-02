@@ -140,7 +140,7 @@ public class QuotaWarmupTests : IDisposable
     }
 
     [Fact]
-    public async Task AntigravityProvider_IsolatesAdcEnvAndCleansUpAdcFileEvenOnFailure()
+    public async Task AntigravityProvider_IsolatesConsumerFileTokenAndCleansUpEvenOnFailure()
     {
         string fakeBinDir = Path.Combine(_tempDir, "fakebin");
         Directory.CreateDirectory(fakeBinDir);
@@ -157,20 +157,20 @@ public class QuotaWarmupTests : IDisposable
             RefreshToken = "1//fake-refresh-token",
             ExpiresIn = 3600,
             ExpiryTimestamp = Account.NowSec() + 3600,
-            ProjectId = "synthetic-project-id",
             OauthClientKey = OAuthClients.PersonalKey,
         });
 
         AgyCliInvocation? captured = null;
-        string? observedAdcPath = null;
-        string? observedAdcContent = null;
+        string? observedTokenPath = null;
+        string? observedTokenContent = null;
 
         var runner = new FakeAgyCliRunner(inv =>
         {
             captured = inv;
-            observedAdcPath = inv.EnvironmentVariables["GOOGLE_APPLICATION_CREDENTIALS"];
-            observedAdcContent = File.ReadAllText(observedAdcPath);
-            // 模拟非零退出，验证 finally 仍可靠清理临时 adc.json
+            string profileDir = inv.EnvironmentVariables["USERPROFILE"];
+            observedTokenPath = Path.Combine(profileDir, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+            observedTokenContent = File.ReadAllText(observedTokenPath);
+            // 模拟非零退出，验证 finally 仍可靠清理临时令牌文件
             return new AgyCliProcessOutput(1, "", "simulated failure", false, 123);
         });
 
@@ -184,51 +184,65 @@ public class QuotaWarmupTests : IDisposable
             runner);
 
         var candidate = WarmupAccountCandidate.FromLocalAccount(acc);
-        var res = await provider.ExecuteWarmupAsync(candidate, "gemini-4-carbon-low", "1 + 2 = ?", 60);
+        var res = await provider.ExecuteWarmupAsync(candidate, "gemini-4-hydrogen-low", "1 + 2 = ?", 60);
 
         Assert.False(res.Success);
         Assert.NotNull(captured);
-        Assert.Equal("1", captured!.EnvironmentVariables["AGY_ADC_AUTH"]);
-        Assert.Equal("synthetic-project-id", captured.EnvironmentVariables["ANTIGRAVITY_PROJECT_ID"]);
+        Assert.Equal("1", captured!.EnvironmentVariables["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]);
+        Assert.Equal("1", captured.EnvironmentVariables["AGY_CLI_DISABLE_AUTO_UPDATE"]);
+        Assert.False(captured.EnvironmentVariables.ContainsKey("AGY_ADC_AUTH"));
+        Assert.False(captured.EnvironmentVariables.ContainsKey("GOOGLE_APPLICATION_CREDENTIALS"));
+        Assert.False(captured.EnvironmentVariables.ContainsKey("ANTIGRAVITY_PROJECT_ID"));
         Assert.Equal("http://127.0.0.1:27890", captured.EnvironmentVariables["HTTPS_PROXY"]);
         Assert.Contains("warmup-profiles", captured.EnvironmentVariables["USERPROFILE"]);
+        Assert.Contains("--no-server", captured.Arguments);
+        Assert.DoesNotContain("--mode", captured.Arguments);
 
-        Assert.NotNull(observedAdcContent);
-        using var doc = JsonDocument.Parse(observedAdcContent!);
-        Assert.Equal("authorized_user", doc.RootElement.GetProperty("type").GetString());
-        Assert.Equal("synthetic-project-id", doc.RootElement.GetProperty("quota_project_id").GetString());
-        Assert.Equal("1//fake-refresh-token", doc.RootElement.GetProperty("refresh_token").GetString());
+        Assert.NotNull(observedTokenContent);
+        using var doc = JsonDocument.Parse(observedTokenContent!);
+        Assert.Equal("consumer", doc.RootElement.GetProperty("auth_method").GetString());
+        var tokenObj = doc.RootElement.GetProperty("token");
+        Assert.Equal("ya29.fake-access-token", tokenObj.GetProperty("access_token").GetString());
+        Assert.Equal("1//fake-refresh-token", tokenObj.GetProperty("refresh_token").GetString());
 
-        Assert.NotNull(observedAdcPath);
-        Assert.False(File.Exists(observedAdcPath!), "Temporary adc.json must be deleted in finally even on CLI failure");
+        Assert.NotNull(observedTokenPath);
+        Assert.False(File.Exists(observedTokenPath!), "Temporary antigravity-oauth-token must be deleted in finally even on CLI failure");
     }
 
     [Fact]
-    public async Task AntigravityProvider_AiToolMode_AlwaysRequestsNonExclusiveLease()
+    public async Task AntigravityProvider_AiToolMode_AlwaysRequestsNonExclusiveLease_AndRefreshesStaleTokenWithoutProjectId()
     {
         string fakeBinDir = Path.Combine(_tempDir, "fakebin2");
         Directory.CreateDirectory(fakeBinDir);
         string fakeAgy = Path.Combine(fakeBinDir, "agy.exe");
         File.WriteAllText(fakeAgy, "");
 
-        bool? capturedExclusiveDesktop = null;
+        var leaseCalls = new List<(bool ExclusiveDesktop, bool ForceRefresh)>();
         var handler = new RecordingHttpMessageHandler(async req =>
         {
             string body = req.Content is null ? "" : await req.Content.ReadAsStringAsync();
             if (req.RequestUri!.AbsolutePath.EndsWith("/lease", StringComparison.Ordinal))
             {
                 using var doc = JsonDocument.Parse(body);
-                capturedExclusiveDesktop = doc.RootElement.GetProperty("exclusiveDesktop").GetBoolean();
-                string json = """
+                bool exclusive = doc.RootElement.GetProperty("exclusiveDesktop").GetBoolean();
+                bool forceRefresh = doc.RootElement.GetProperty("forceRefresh").GetBoolean();
+                leaseCalls.Add((exclusive, forceRefresh));
+
+                string expiresAt = forceRefresh
+                    ? DateTimeOffset.UtcNow.AddHours(1).ToString("O")
+                    : DateTimeOffset.UtcNow.AddMinutes(-5).ToString("O");
+                string accessToken = forceRefresh ? "ya29.cloud-fresh" : "ya29.cloud-stale";
+                string json = $$"""
                     {
                       "success": true,
                       "data": {
                         "id": "g-acc-1",
                         "displayName": "Cloud One",
                         "email": "cloud1@example.com",
-                        "projectId": "synthetic-cloud-proj",
-                        "accessToken": "ya29.cloud-access",
+                        "projectId": "",
+                        "accessToken": "{{accessToken}}",
                         "refreshToken": "1//cloud-refresh",
+                        "tokenExpiresAt": "{{expiresAt}}",
                         "proxyEnabled": true,
                         "proxyDisabledByLease": false
                       }
@@ -249,8 +263,15 @@ public class QuotaWarmupTests : IDisposable
         config.AiToolSync.ProtectedSyncToken = SyncTokenProtector.Protect("atsync_key01.secretvalue123456");
         config.AiToolSync.ExclusiveDesktopGoogleLease = true; // 即便桌面切号开了独占，唤醒仍必须传 false
 
+        string? seenAccessToken = null;
         var syncClient = new AiToolSyncClient(() => new HttpClient(handler));
-        var runner = new FakeAgyCliRunner(_ => new AgyCliProcessOutput(0, "7", "", false, 45));
+        var runner = new FakeAgyCliRunner(inv =>
+        {
+            string tokenPath = Path.Combine(inv.EnvironmentVariables["USERPROFILE"], ".gemini", "antigravity-cli", "antigravity-oauth-token");
+            using var doc = JsonDocument.Parse(File.ReadAllText(tokenPath));
+            seenAccessToken = doc.RootElement.GetProperty("token").GetProperty("access_token").GetString();
+            return new AgyCliProcessOutput(0, "7", "", false, 45);
+        });
         var provider = new AntigravityCliWarmupProvider(
             () => config,
             new AccountStore(_tempDir),
@@ -271,10 +292,14 @@ public class QuotaWarmupTests : IDisposable
             IsHealthy = true,
         };
 
-        var res = await provider.ExecuteWarmupAsync(candidate, "gemini-4-carbon-low", "3 + 4 = ?", 60);
+        var res = await provider.ExecuteWarmupAsync(candidate, "gemini-4-hydrogen-low", "3 + 4 = ?", 60);
         Assert.True(res.Success);
         Assert.Equal("7", res.ResponsePreview);
-        Assert.Equal(false, capturedExclusiveDesktop);
+        Assert.Equal(2, leaseCalls.Count);
+        Assert.All(leaseCalls, c => Assert.False(c.ExclusiveDesktop));
+        Assert.False(leaseCalls[0].ForceRefresh);
+        Assert.True(leaseCalls[1].ForceRefresh);
+        Assert.Equal("ya29.cloud-fresh", seenAccessToken);
     }
 
     [Fact]

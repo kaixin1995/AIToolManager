@@ -12,6 +12,7 @@ using Core.Accounts.Switching;
 using Core.Accounts.Warmup;
 using Core.Common.Config;
 using Core.Common.Logging;
+using Core.Common.Tools;
 using Core.Common.Utils;
 using Core.Enhancement;
 using Core.Enhancement.Injection;
@@ -48,6 +49,7 @@ public static class AppServices
     public static AntigravityCliWarmupProvider AntigravityWarmupProvider { get; private set; } = null!;
     public static CodexWarmupProviderStub CodexWarmupProvider { get; private set; } = null!;
     public static QuotaWarmupScheduler WarmupScheduler { get; private set; } = null!;
+    public static AiToolUpdateService ToolUpdates { get; private set; } = null!;
 
     // ---- Antigravity 增强（注入脚本 + 本地会话统计）----
     /// <summary>增强数据目录：settings.json、pricing.json、quota-samples.json、account-timeline.json 等。</summary>
@@ -95,6 +97,8 @@ public static class AppServices
         Config.QuickLaunch.EnsureInitialized();
         Config.QuotaWarmup ??= new QuotaWarmupConfig();
         Config.QuotaWarmup.EnsureNormalized();
+        Config.ToolUpdates ??= new ToolUpdatesConfig();
+        Config.ToolUpdates.EnsureNormalized();
         int retentionDays = Config.General.EffectiveDataRetentionDays;
         AppLog.ApplyRetention(AppPaths.LogsDirectory, retentionDays);
 
@@ -155,6 +159,22 @@ public static class AppServices
             AppPaths.WarmupStatePath,
             RefreshQuotaAfterWarmupAsync);
         WarmupScheduler.Start();
+
+        ToolUpdates = new AiToolUpdateService(
+            () => Config,
+            SaveConfigInBackground,
+            () => GoogleApiClientFactory.GetClient(GetSelfProxyOptions()),
+            GetEffectiveToolProxyUrl,
+            () =>
+            {
+                var ver = typeof(AppServices).Assembly.GetName().Version;
+                if (ver is null) return "1.0.0.0";
+                return ver.Revision > 0
+                    ? $"{ver.Major}.{ver.Minor}.{ver.Build}.{ver.Revision}"
+                    : $"{ver.Major}.{ver.Minor}.{ver.Build}";
+            },
+            downloadHttpClientFactory: () => GoogleApiClientFactory.GetDownloadClient(GetSelfProxyOptions()));
+        ToolUpdates.StartBackgroundChecks();
 
         InitializeEnhancement();
         _lastAppliedRetentionDays = retentionDays;
@@ -477,6 +497,7 @@ public static class AppServices
             catch (Exception ex) { AppLog.Warn($"退出停止增强宿主异常：{ex.Message}"); }
         }
 
+        try { ToolUpdates?.Dispose(); } catch { }
         try { WarmupScheduler?.Dispose(); } catch { }
         try { CodexSyncWorker?.Dispose(); } catch { }
         try { TrafficStats?.Dispose(); } catch { }
@@ -542,6 +563,24 @@ public static class AppServices
         if (local is null) return;
         await QuotaRefresher.RefreshWithAutoRetryAsync(
             local, acc => Task.Run(() => AccountStore.Save(acc), ct)).ConfigureAwait(false);
+    }
+
+    private static string? GetEffectiveToolProxyUrl()
+    {
+        if (Proxy?.State == ProxyState.Started && Proxy.ActiveRelayPort is int port && port > 0)
+            return $"http://127.0.0.1:{port}";
+
+        if (Config?.Proxy?.EffectiveSelfProxyMode == SelfProxyModes.Upstream
+            && Config.Proxy.Upstream is { Port: > 0 } up
+            && !string.IsNullOrWhiteSpace(up.Host))
+        {
+            string auth = !string.IsNullOrWhiteSpace(up.Username)
+                ? $"{Uri.EscapeDataString(up.Username)}:{Uri.EscapeDataString(up.Password ?? "")}@"
+                : "";
+            string scheme = string.Equals(up.Type, "http", StringComparison.OrdinalIgnoreCase) ? "http" : "socks5";
+            return $"{scheme}://{auth}{up.Host}:{up.Port}";
+        }
+        return null;
     }
 
     private static QuotaRefresher BuildRefresher() => new(GetSelfProxyOptions());

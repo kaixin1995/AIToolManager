@@ -4,6 +4,11 @@
              xmlns:views="clr-namespace:AIToolManager.App.Views">
     <UserControl.Resources>
         <views:InverseBoolConverter x:Key="InverseBoolConverter"/>
+        <views:BoolToVisibilityConverter x:Key="BoolToVis"/>
+        <views:StringEqualsConverter x:Key="StrEq"/>
+        <views:StatusToVisibilityConverter x:Key="StatusSuccess" MatchKind="success"/>
+        <views:StatusToVisibilityConverter x:Key="StatusWarning" MatchKind="warning"/>
+        <views:StatusToVisibilityConverter x:Key="StatusMuted" MatchKind="muted"/>
     </UserControl.Resources>
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="18,14,18,24" MaxWidth="980">
@@ -174,6 +179,193 @@
                     </StackPanel>
                 </Border>
             </Grid>
+
+            <!-- AI 工具安装与版本升级（方案 B：收口于系统设置） -->
+            <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
+                <StackPanel>
+                    <Grid Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                            <WrapPanel VerticalAlignment="Center">
+                                <TextBlock Text="AI 工具安装与版本升级" Style="{DynamicResource TextSection}" Margin="0,0,8,0"/>
+                                <Border Style="{DynamicResource BadgeWarning}" VerticalAlignment="Center"
+                                        Visibility="{Binding ToolUpdates.HasUpdates, Converter={StaticResource BoolToVis}}">
+                                    <TextBlock Style="{DynamicResource BadgeText}" Foreground="{DynamicResource Brush.Warning}">
+                                        <Run Text="{Binding ToolUpdates.UpdateCount, Mode=OneWay}"/>
+                                        <Run Text=" 个可更新"/>
+                                    </TextBlock>
+                                </Border>
+                            </WrapPanel>
+                            <TextBlock Text="{Binding ToolUpdates.SummaryText}" Style="{DynamicResource TextMuted}"
+                                       FontSize="11.5" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+                            <Button Style="{DynamicResource BtnPrimaryCompact}" Content="{Binding ToolUpdates.UpgradeAllButtonLabel}" Margin="0,2,6,2"
+                                    IsEnabled="{Binding ToolUpdates.IsInstalling, Converter={StaticResource InverseBoolConverter}, FallbackValue=True}"
+                                    Visibility="{Binding ToolUpdates.HasUpdatableCliTools, Converter={StaticResource BoolToVis}}"
+                                    Command="{Binding ToolUpdates.UpgradeAllCliCommand}"/>
+                            <Button Style="{DynamicResource BtnSecondary}" Content="{Binding ToolUpdates.CheckButtonLabel}" Margin="0,2,0,2"
+                                    IsEnabled="{Binding ToolUpdates.IsChecking, Converter={StaticResource InverseBoolConverter}, FallbackValue=True}"
+                                    Command="{Binding ToolUpdates.CheckAllCommand}"/>
+                        </WrapPanel>
+                    </Grid>
+
+                    <!-- 后台自动巡检设置栏 -->
+                    <Border Style="{DynamicResource CardInset}" Padding="10,6" Margin="0,4,0,10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <CheckBox Grid.Column="0" Style="{DynamicResource ToggleSwitch}" Content="后台低频静默检查更新（自动复用代理）"
+                                      FontSize="11.5" VerticalAlignment="Center"
+                                      IsChecked="{Binding ToolUpdates.AutoCheckEnabled}"/>
+                            <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+                                <TextBlock Text="周期" Style="{DynamicResource TextMuted}" FontSize="11" VerticalAlignment="Center" Margin="8,0,6,0"/>
+                                <Border Background="{DynamicResource Brush.Base}" BorderBrush="{DynamicResource Brush.Border}"
+                                        BorderThickness="1" CornerRadius="6" Padding="2">
+                                    <StackPanel Orientation="Horizontal">
+                                        <RadioButton Style="{DynamicResource SegmentTab}" GroupName="toolUpdateInterval" Content="6h" Padding="7,2" FontSize="10.5"
+                                                     IsChecked="{Binding ToolUpdates.IntervalPresetKey, Converter={StaticResource StrEq}, ConverterParameter=6, Mode=OneWay}"
+                                                     Command="{Binding ToolUpdates.SetCheckIntervalCommand}" CommandParameter="6"/>
+                                        <RadioButton Style="{DynamicResource SegmentTab}" GroupName="toolUpdateInterval" Content="12h" Padding="7,2" FontSize="10.5"
+                                                     IsChecked="{Binding ToolUpdates.IntervalPresetKey, Converter={StaticResource StrEq}, ConverterParameter=12, Mode=OneWay}"
+                                                     Command="{Binding ToolUpdates.SetCheckIntervalCommand}" CommandParameter="12"/>
+                                        <RadioButton Style="{DynamicResource SegmentTab}" GroupName="toolUpdateInterval" Content="24h" Padding="7,2" FontSize="10.5"
+                                                     IsChecked="{Binding ToolUpdates.IntervalPresetKey, Converter={StaticResource StrEq}, ConverterParameter=24, Mode=OneWay}"
+                                                     Command="{Binding ToolUpdates.SetCheckIntervalCommand}" CommandParameter="24"/>
+                                    </StackPanel>
+                                </Border>
+                            </WrapPanel>
+                        </Grid>
+                    </Border>
+
+                    <!-- 工具列表 -->
+                    <ItemsControl ItemsSource="{Binding ToolUpdates.Tools}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Padding="10,8" BorderBrush="{DynamicResource Brush.Divider}" BorderThickness="0,0,0,1"
+                                        ToolTip="{Binding RowTooltip}">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <Ellipse Grid.Column="0" Width="7" Height="7" VerticalAlignment="Center" Margin="0,0,10,0">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="{DynamicResource Brush.ContentMuted}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding StatusKind}" Value="success">
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Success}"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding StatusKind}" Value="warning">
+                                                            <Setter Property="Fill" Value="{DynamicResource Brush.Warning}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                                            <WrapPanel VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding DisplayName}" Style="{DynamicResource TextBase}" FontWeight="SemiBold" Margin="0,0,6,0"/>
+                                                <Border Style="{DynamicResource BadgeMuted}" Padding="5,1" Margin="0,0,5,0">
+                                                    <TextBlock Style="{DynamicResource BadgeText}" FontSize="9.5" Text="{Binding CategoryLabel}" Foreground="{DynamicResource Brush.ContentSub}"/>
+                                                </Border>
+                                                <Border Style="{DynamicResource BadgeSuccess}" Padding="5,1" Margin="0,0,5,0"
+                                                        Visibility="{Binding StatusKind, Converter={StaticResource StatusSuccess}}">
+                                                    <TextBlock Style="{DynamicResource BadgeText}" FontSize="9.5" Text="{Binding StatusBadgeText}" Foreground="{DynamicResource Brush.Success}"/>
+                                                </Border>
+                                                <Border Style="{DynamicResource BadgeWarning}" Padding="5,1" Margin="0,0,5,0"
+                                                        Visibility="{Binding StatusKind, Converter={StaticResource StatusWarning}}">
+                                                    <TextBlock Style="{DynamicResource BadgeText}" FontSize="9.5" Text="{Binding StatusBadgeText}" Foreground="{DynamicResource Brush.Warning}"/>
+                                                </Border>
+                                                <Border Style="{DynamicResource BadgeMuted}" Padding="5,1" Margin="0,0,5,0"
+                                                        Visibility="{Binding StatusKind, Converter={StaticResource StatusMuted}}">
+                                                    <TextBlock Style="{DynamicResource BadgeText}" FontSize="9.5" Text="{Binding StatusBadgeText}" Foreground="{DynamicResource Brush.ContentMuted}"/>
+                                                </Border>
+                                            </WrapPanel>
+                                            <WrapPanel Margin="0,2,0,0">
+                                                <TextBlock Text="{Binding VersionSummaryText}" FontFamily="{StaticResource Font.Mono}" FontSize="11" Margin="0,0,8,0">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Foreground" Value="{DynamicResource Brush.ContentSub}"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding StatusKind}" Value="warning">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.Warning}"/>
+                                                                    <Setter Property="FontWeight" Value="SemiBold"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding StatusKind}" Value="muted">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource Brush.ContentMuted}"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                                <TextBlock Text="{Binding InstallSourceLabel}" Style="{DynamicResource TextMuted}" FontSize="10.5"/>
+                                            </WrapPanel>
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button Style="{DynamicResource BtnGhost}" Content="日志" Margin="0,0,4,0"
+                                                    Visibility="{Binding HasChangelog, Converter={StaticResource BoolToVis}}"
+                                                    Command="{Binding DataContext.ToolUpdates.OpenChangelogCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"/>
+                                            <Button Content="{Binding PrimaryActionLabel}"
+                                                    IsEnabled="{Binding DataContext.ToolUpdates.IsInstalling, RelativeSource={RelativeSource AncestorType=UserControl}, Converter={StaticResource InverseBoolConverter}, FallbackValue=True}"
+                                                    Command="{Binding DataContext.ToolUpdates.InstallOrUpgradeToolCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource BtnCompact}">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsPrimaryHighlight}" Value="True">
+                                                                <Setter Property="Background" Value="{DynamicResource Brush.PrimarySolid}"/>
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource Brush.PrimarySolid}"/>
+                                                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <!-- 可折叠实时执行日志 -->
+                    <Border Style="{DynamicResource CardInset}" Margin="0,10,0,0" Padding="10,8"
+                            Visibility="{Binding ToolUpdates.ShowLogConsole, Converter={StaticResource BoolToVis}}">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="安装 / 升级输出日志" Style="{DynamicResource TextMuted}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                    <Button Style="{DynamicResource BtnDangerSoft}" Content="取消" Padding="8,2" MinHeight="22" FontSize="11" Margin="0,0,6,0"
+                                            Visibility="{Binding ToolUpdates.CanCancelAction, Converter={StaticResource BoolToVis}}"
+                                            Command="{Binding ToolUpdates.CancelActiveActionCommand}"/>
+                                    <Button Style="{DynamicResource BtnGhost}" Content="收起" Padding="6,2" MinHeight="22" FontSize="11"
+                                            Command="{Binding ToolUpdates.ToggleLogConsoleCommand}"/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBox Style="{DynamicResource InputMono}" IsReadOnly="True" TextWrapping="Wrap"
+                                     AcceptsReturn="True" VerticalScrollBarVisibility="Auto" MaxHeight="180"
+                                     FontSize="10.5" Padding="8,6"
+                                     Text="{Binding ToolUpdates.ConsoleLogText, Mode=OneWay}"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Border>
 
             <!-- 客户端可执行路径 -->
             <Border Style="{DynamicResource Card}" Margin="0,0,0,14">
